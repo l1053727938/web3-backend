@@ -198,7 +198,7 @@ SELECT COUNT(*) FROM reconcile_diff WHERE report_date='2026-11-24';
 |---|---|
 | `service/ReconcileService.java` | 接口 + `ReconcileReport` 汇总 |
 | `service/impl/ReconcileServiceImpl.java` | 取数、六类判定、精度差、落库 |
-| `mapper/ReconcileQueryMapper.java` | 充值与账本聚合、链上孤儿查询（只读） |
+| `reconcile/mapper/ReconcileQueryMapper.java` | 充值与账本聚合、链上孤儿查询（只读从库） |
 | `mapper/ReconcileDiffMapper.java` | 按日重建差异表 |
 | `model/entity/ReconcileDiff.java` | 差异实体 |
 | `model/vo/LedgerAggRow.java` / `ChainOrphanRow.java` | 查询结果行 |
@@ -234,7 +234,7 @@ SELECT COUNT(*) FROM reconcile_diff WHERE report_date='2026-11-24';
 
 **后续（第 5 周 Day 5-6）**：
 
-1. 对账数据源切只读从库；
+1. ✅ 对账数据源切只读从库（`reconcileDataSource`，生产用 `MYSQL_RECONCILE_*`）；
 2. 按 `user_id` 分片 + 线程池 + 全局限流；
 3. `INIT` 提币三态接管与状态转换表；
 4. Reorg 回滚演练（`anvil_reorg` / `evm_snapshot`）；

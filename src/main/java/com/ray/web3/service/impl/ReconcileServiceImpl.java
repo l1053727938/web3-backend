@@ -4,7 +4,7 @@ import com.ray.web3.config.DepositProperties;
 import com.ray.web3.config.ReconcileProperties;
 import com.ray.web3.consts.ReconcileConsts;
 import com.ray.web3.mapper.ReconcileDiffMapper;
-import com.ray.web3.mapper.ReconcileQueryMapper;
+import com.ray.web3.reconcile.mapper.ReconcileQueryMapper;
 import com.ray.web3.model.entity.DepositRecord;
 import com.ray.web3.model.entity.ReconcileDiff;
 import com.ray.web3.model.vo.ChainOrphanRow;
@@ -15,7 +15,7 @@ import com.ray.web3.util.MoneyUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -60,9 +60,13 @@ public class ReconcileServiceImpl implements ReconcileService {
     private final DepositProperties depositProperties;
     private final TokenMetadataService tokenMetadataService;
     private final ReconcileShardExecutor shardExecutor;
+    /**
+     * 只用于“删旧差异 + 插新差异”这一小段：默认绑 {@code @Primary} 业务事务管理器。
+     * 读阶段不包事务，避免整轮对账（含分片 join、链上 decimals RPC）长时间占住业务/从库连接。
+     */
+    private final TransactionTemplate transactionTemplate;
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public ReconcileReport run(LocalDate reportDate) {
         LocalDateTime from = reportDate.atStartOfDay();
         LocalDateTime to = from.plusDays(1);
@@ -81,12 +85,14 @@ public class ReconcileServiceImpl implements ReconcileService {
             diffs.add(classifyOrphan(reportDate, orphan, whitelist));
         }
 
-        // 同一报告日重建：先删后插，重跑结果稳定
-        diffMapper.deleteByDate(reportDate);
-        for (int i = 0; i < diffs.size(); i += INSERT_CHUNK) {
-            List<ReconcileDiff> chunk = diffs.subList(i, Math.min(i + INSERT_CHUNK, diffs.size()));
-            diffMapper.insertBatch(chunk);
-        }
+        // 同一报告日重建：先删后插，重跑结果稳定；只在这一小段开业务事务，读阶段不占连接
+        transactionTemplate.executeWithoutResult(status -> {
+            diffMapper.deleteByDate(reportDate);
+            for (int i = 0; i < diffs.size(); i += INSERT_CHUNK) {
+                List<ReconcileDiff> chunk = diffs.subList(i, Math.min(i + INSERT_CHUNK, diffs.size()));
+                diffMapper.insertBatch(chunk);
+            }
+        });
 
         ReconcileReport report = summarize(reportDate, diffs);
         log.info("[reconcile] 完成 date={} records={} orphans={} total={} inTransit={} overShort={} undetermined={} netDelta={}",

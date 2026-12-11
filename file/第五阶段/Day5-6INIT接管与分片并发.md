@@ -58,7 +58,8 @@
 
 本质：**对账是批处理，不能和在线业务抢同一个数据库。**
 
-> 本次只完成分片 + 限流，只读从库的第三个 DataSource 尚未接入（见 2.3）。
+> 分片 + 限流 + 只读从库均已接入：对账读走 `reconcileDataSource`（生产指向从库），
+> 写差异表仍在业务库（见 2.3）。
 
 ### 0.3 场景三：链重组把已入账的充值抹掉
 
@@ -192,20 +193,58 @@ web3:
 - **全局限流**：50 QPS 是对从库的总压力上限，不是每片 50；
 - **分类与落库分离**：并发只做纯计算，`reconcile_diff` 由主线程顺序重建，避免并发写同一张表。
 
-### 2.3 只读从库（未完成）
+### 2.3 只读从库（已完成）
 
-计划要求“数据源指向只读从库”，本次**没有接第三个 DataSource**：
-`ReconcileQueryMapper` 目前仍走业务连接池。
+计划要求“数据源指向只读从库”。对账读查询现在走独立的 `reconcileDataSource`，
+写差异表仍在业务池：
 
-补齐方式（与账本池隔离同款做法）：
+| 数据源 | Bean | 绑定的 Mapper | 用途 |
+|---|---|---|---|
+| 业务池（`@Primary`） | `dataSource` | `com.ray.web3.mapper.*`（含 `ReconcileDiffMapper`） | 在线业务 + 写 `reconcile_diff` |
+| 账本池 | `ledgerDataSource` | `com.ray.web3.ledger.mapper.*` | 记账 |
+| 对账只读池 | `reconcileDataSource` | `com.ray.web3.reconcile.mapper.*`（`ReconcileQueryMapper`） | 对账取数（生产指向从库） |
 
-1. 增加 `spring.datasource.reconcile.*`（默认同库，生产填从库地址）；
-2. 新建 `reconcileDataSource` + `reconcileSqlSessionFactory`；
-3. 把 `ReconcileQueryMapper` 移到独立包（如 `com.ray.web3.reconcile.mapper`），
-   用 `@MapperScan(sqlSessionFactoryRef = "reconcileSqlSessionFactory")` 扫描；
-4. `ReconcileDiffMapper` 留在业务池（它负责写差异表）。
+配置（`application.yml`，默认回退到业务库，生产用环境变量切从库）：
 
-在未接从库前，分片 + 50 QPS 限流仍然生效，只是压力落在主库。
+```yaml
+spring:
+  datasource:
+    reconcile:
+      jdbc-url: jdbc:mysql://${MYSQL_RECONCILE_HOST:${MYSQL_HOST:localhost}}:${MYSQL_RECONCILE_PORT:${MYSQL_PORT:3306}}/${MYSQL_RECONCILE_DATABASE:${MYSQL_DATABASE:web3_backend}}?...
+      username: ${MYSQL_RECONCILE_USERNAME:${MYSQL_USERNAME:root}}
+      password: ${MYSQL_RECONCILE_PASSWORD:${MYSQL_PASSWORD:123456}}
+      read-only: ${MYSQL_RECONCILE_READ_ONLY:true}
+      maximum-pool-size: ${RECONCILE_POOL_MAX_SIZE:4}
+      minimum-idle: ${RECONCILE_POOL_MIN_IDLE:1}
+```
+
+实现要点：
+
+1. `config/ReconcileDataSourceConfig` 用
+   `@MapperScan(basePackages = "com.ray.web3.reconcile.mapper",
+   sqlSessionFactoryRef = "reconcileSqlSessionFactory")` 把读 Mapper 绑到独立工厂；
+   工厂复用 `MybatisFactorySupport.build(...)`，与业务池/账本池行为一致。
+2. `ReconcileQueryMapper` 从 `com.ray.web3.mapper` 迁到 `com.ray.web3.reconcile.mapper`；
+   `ReconcileDiffMapper` 留在业务池——它要写差异表，不能指向只读连接。
+3. **只读双保险**：`read-only=true` 让 Hikari 对连接调用 `setReadOnly(true)`，
+   MySQL Connector/J 默认下发 `SET SESSION TRANSACTION READ ONLY`，误写会被数据库拒绝；
+   生产从库账号仍应只授 SELECT 权限。
+4. **事务边界**：`run()` 不再整轮包 `@Transactional`。读阶段三条查询自动提交，查询连接
+   随 SqlSession 归还；只有 `deleteByDate + insertBatch` 这一小段通过 Spring Boot 自动配置的
+   业务 `TransactionTemplate` 开事务，保持“先删后插”的原子性。整轮对账（含分片 join、
+   链上 decimals RPC）不会长时间占住业务/从库连接。
+5. **从库延迟**：对账按 T+1 跑的是已关闭窗口，仍需保证窗口结束时间早于“从库已追平”的
+   时间点；生产应监控 `Seconds_Behind_Master`，必要时把 cron 推后。
+6. **只读的边界**：`read-only=true` 依赖 MySQL ≥5.6.5 与 Connector/J 默认的
+   `readOnlyPropagatesToServer=true`；若代理不支持该会话语句，真正兜底的是“从库账号只有
+   SELECT 权限”。H2 的 `setReadOnly` 是空操作，单测只验证数据源路由。
+
+验证：
+
+- 单测 `ReconcileDataSourceConfigTest`：两个 H2 库，数据只放 replica，
+  用 `reconcileSqlSessionFactory` 构建的 Mapper 能查到，业务库为空；
+- 手工：把 `spring.datasource.reconcile.jdbc-url` 指向错误端口，触发
+  `POST /api/reconcile/run`，预期对账读失败、其他业务接口不受影响。
 
 ---
 
@@ -332,6 +371,8 @@ cast rpc evm_revert $SNAP --rpc-url http://127.0.0.1:8545
 | `mapper/DepositRecordMapper` | `selectByDepositNo/selectCreditedSince/markInvalid` |
 | `service/impl/ReconcileShardExecutor` | 8 分片 × core2 + 50 QPS |
 | `service/impl/ReconcileServiceImpl` | 分类并发化，落库保持单线程 |
+| `config/ReconcileDataSourceConfig` | 对账只读池 + `reconcileSqlSessionFactory` |
+| `reconcile/mapper/ReconcileQueryMapper` | 对账取数（只读从库） |
 
 ---
 
@@ -342,6 +383,7 @@ cast rpc evm_revert $SNAP --rpc-url http://127.0.0.1:8545
 | `InitRecoveryPolicyTest` | 6 | 上链成功/失败、被顶替、无 hash 占用、nonce 消耗、池内未见 |
 | `DepositReorgServiceImplTest` | 3 | 先冲正再 INVALID、无分录仍回滚、终态不处理 |
 | `ReconcileServiceImplTest` | 2 | 分片并发下六类分类与净差不变、重跑幂等 |
+| `ReconcileDataSourceConfigTest` | 2 | 读 Mapper 绑定 reconcile 数据源；Spring 容器下 `@MapperScan`/只读属性绑定 |
 
 全部通过。
 
@@ -349,8 +391,7 @@ cast rpc evm_revert $SNAP --rpc-url http://127.0.0.1:8545
 
 ## 六、遗留
 
-1. **只读从库未接**：`ReconcileQueryMapper` 仍走业务池；分片与限流已生效，缺第三个 DataSource；
-2. **INIT 自动接管未做真实链上演练**：逻辑与单测完成，需在 Anvil/测试网造一笔广播超时验证；
-3. **Reorg 完整合约级演练未执行**：本轮用伪造 txHash 模拟 receipt 消失，scanner 侧等价；
-4. **毒消息 DLQ**（上一日遗留）：消费端仍是无限重试，会阻塞分区；
-5. **差异处置闭环**：`reconcile_diff.status` 目前只有 OPEN，补记/冲正/核销的动作未接。
+1. **INIT 自动接管未做真实链上演练**：逻辑与单测完成，需在 Anvil/测试网造一笔广播超时验证；
+2. **Reorg 完整合约级演练未执行**：本轮用伪造 txHash 模拟 receipt 消失，scanner 侧等价；
+3. **毒消息 DLQ**（上一日遗留）：消费端仍是无限重试，会阻塞分区；
+4. **差异处置闭环**：`reconcile_diff.status` 目前只有 OPEN，补记/冲正/核销的动作未接。

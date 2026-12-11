@@ -4,7 +4,7 @@ import com.ray.web3.config.DepositProperties;
 import com.ray.web3.config.ReconcileProperties;
 import com.ray.web3.consts.ReconcileConsts;
 import com.ray.web3.mapper.ReconcileDiffMapper;
-import com.ray.web3.mapper.ReconcileQueryMapper;
+import com.ray.web3.reconcile.mapper.ReconcileQueryMapper;
 import com.ray.web3.model.entity.DepositRecord;
 import com.ray.web3.model.entity.ReconcileDiff;
 import com.ray.web3.model.vo.ChainOrphanRow;
@@ -17,6 +17,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -27,6 +29,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -67,8 +70,11 @@ class ReconcileServiceImplTest {
         depositProperties.getTokenSymbols().put(CONTRACT, "USDT");
 
         ReconcileShardExecutor shardExecutor = new ReconcileShardExecutor(properties);
+        // 写阶段事务模板：Mockito 的事务管理器返回 null status，成功路径只调用 commit，足够驱动用例
+        TransactionTemplate transactionTemplate =
+                new TransactionTemplate(mock(PlatformTransactionManager.class));
         service = new ReconcileServiceImpl(queryMapper, diffMapper, properties,
-                depositProperties, tokenMetadataService, shardExecutor);
+                depositProperties, tokenMetadataService, shardExecutor, transactionTemplate);
     }
 
     @Test

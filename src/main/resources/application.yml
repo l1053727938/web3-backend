@@ -40,6 +40,25 @@ spring:
       connection-timeout: 5000
       max-lifetime: 1800000
       idle-timeout: 600000
+    # ===== 对账只读池（第 5 周 Day 5-6）：生产指向只读从库 =====
+    # 对账只做 SELECT，独立池避免日终大查询打爆业务池；本地默认同库，生产用 MYSQL_RECONCILE_* 指向从库。
+    reconcile:
+      jdbc-url: jdbc:mysql://${MYSQL_RECONCILE_HOST:${MYSQL_HOST:localhost}}:${MYSQL_RECONCILE_PORT:${MYSQL_PORT:3306}}/${MYSQL_RECONCILE_DATABASE:${MYSQL_DATABASE:web3_backend}}?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&useSSL=false&allowPublicKeyRetrieval=true
+      username: ${MYSQL_RECONCILE_USERNAME:${MYSQL_USERNAME:root}}
+      password: ${MYSQL_RECONCILE_PASSWORD:${MYSQL_PASSWORD:123456}}
+      driver-class-name: com.mysql.cj.jdbc.Driver
+      pool-name: reconcile-pool
+      # 只读连接：Connector/J 默认把 setReadOnly 下发为 SET SESSION TRANSACTION READ ONLY，从协议层挡住误写；
+      # 生产仍应使用只有 SELECT 权限的从库账号（双保险）
+      read-only: ${MYSQL_RECONCILE_READ_ONLY:true}
+      # 取数是主线程顺序执行，分片只做纯计算；上限 4 足够，避免多占从库连接
+      maximum-pool-size: ${RECONCILE_POOL_MAX_SIZE:4}
+      minimum-idle: ${RECONCILE_POOL_MIN_IDLE:1}
+      connection-test-query: SELECT 1
+      validation-timeout: 3000
+      connection-timeout: 5000
+      max-lifetime: 1800000
+      idle-timeout: 600000
   data:
     redis:
       host: ${REDIS_HOST:localhost}

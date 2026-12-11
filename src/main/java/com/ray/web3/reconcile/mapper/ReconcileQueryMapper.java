@@ -1,4 +1,4 @@
-package com.ray.web3.mapper;
+package com.ray.web3.reconcile.mapper;
 
 import com.ray.web3.model.entity.DepositRecord;
 import com.ray.web3.model.vo.ChainOrphanRow;
@@ -10,7 +10,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 对账取数 Mapper（第 5 周 Day 3-4）
+ * 对账取数 Mapper（第 5 周 Day 3-4，Day 5-6 迁到只读从库池）
  * <p>
  * 三方数据源：
  * <ol>
@@ -18,7 +18,10 @@ import java.util.List;
  *   <li>业务桥 {@code deposit_record}（带 decimals / raw_value 快照）；</li>
  *   <li>账本 {@code ledger_entry + ledger_posting}（只取用户侧 AVAILABLE+CREDIT 腿）。</li>
  * </ol>
- * 全部只读；生产应把本 Mapper 指到只读从库（第 5 周 Day 5-6 再做数据源切换）。
+ * 全部只读；本包由 {@link com.ray.web3.config.ReconcileDataSourceConfig} 的
+ * {@code @MapperScan(sqlSessionFactoryRef = "reconcileSqlSessionFactory")} 绑定到
+ * {@code reconcileDataSource}（生产指向只读从库）。写差异表的
+ * {@code ReconcileDiffMapper} 仍留在业务池。
  */
 public interface ReconcileQueryMapper {
 

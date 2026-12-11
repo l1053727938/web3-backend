@@ -34,7 +34,7 @@
 - **统一响应与异常处理**：`ApiResponse` 封装 + `GlobalExceptionHandler`（RPC 类异常统一转 `502`）
 - **API 文档**：SpringDoc OpenAPI 3.1（`/swagger-ui.html`、`/v3/api-docs`）
 - **可观测性**：Actuator + Micrometer Prometheus
-- **离线单元测试**：161 个 JUnit 5（含 Mockito/H2）用例（不依赖真实节点/DB/Redis，覆盖充值路由、Outbox 投递/消费幂等、账本分录、RPC 主备切换、参数校验与第 2 周 JWT/限流行为），`mvn test` 全绿
+- **离线单元测试**：174 个 JUnit 5（含 Mockito/H2）用例（不依赖真实节点/DB/Redis，覆盖充值路由、Outbox 投递/消费幂等、账本分录、RPC 主备切换、对账数据源隔离、参数校验与第 2 周 JWT/限流行为），`mvn test` 全绿
 - **充值业务路由与落库（模块四）**：实时/补拉解出的 Transfer 事件按 `to` 地址比对平台热钱包与用户充值地址（配置中心 + `deposit_wallet` 表），
   命中则以 `(chain_id, txHash, logIndex)` 唯一键幂等写入 `deposit_record`（状态**待确认**），并在同一事务写 `outbox_message`（详见 [5.10](#510-充值业务路由与落库模块四)、[5.16](#516-outbox-消息投递与-kafka-消费者第-3-周)）
 - **复式账本（第 2 周）**：`account` 余额物化 + `ledger_entry`/`ledger_posting` 只增不改；借贷平衡、按 account_id 升序加锁、
@@ -48,6 +48,9 @@
 - **三方对账模型（第 4 周 Day 5-6）**：`transfer_event_log` → `deposit_record` → `ledger_entry/ledger_posting` → `account` 关联；
   `sql/reconcile_three_way.sql` 提供链上 vs 账本、账本 vs 余额、总额 vs 平台负债三条核对线与差异分类；
   完整 ReconcileJob/差异表留到第 5 周（详见 [file/第四阶段/Day5-6对账三方模型.md](file/第四阶段/Day5-6对账三方模型.md)）
+- **对账 Job 与只读从库（第 5 周 Day 3-6）**：`ReconcileServiceImpl` 按日窗口关联三方数据、分类六类差异并重建
+  `reconcile_diff`；`ReconcileShardExecutor` 按 userId 8 分片 + 全局 50 QPS；读 Mapper 绑定独立
+  `reconcileDataSource`（生产指向只读从库，本地默认同库），读阶段不包事务，写差异表仍走业务池
 - **对外 API 安全（第 2 周打底，默认关闭）**：`/api/chain/**` 与 `/api/ledger/**` 可选挂 JWT（HS256）鉴权拦截器（无/过期 Token→401、scope 不足→403，健康检查放行）；
   `eth_getLogs` 类日志/区块查询入口可选挂 Guava 令牌桶限流（超速率→429）；HMAC 请求签名先出设计文档（详见 [5.14](#514-对外-api-安全jwt-鉴权--入口令牌桶第-2-周打底)）
 
@@ -148,7 +151,8 @@ web3-backend
     │   ├── KafkaOutboxConfig.java            # transport=kafka 时创建 topic
     │   ├── DataSourceConfig.java             # 业务连接池/事务管理器（@Primary）
     │   ├── LedgerDataSourceConfig.java       # 账本独立连接池 + ledgerTransactionManager
-    │   ├── MybatisFactorySupport.java        # 两套 SqlSessionFactory 的统一构造
+    │   ├── ReconcileDataSourceConfig.java    # 对账只读池 + reconcileSqlSessionFactory（生产指向从库）
+    │   ├── MybatisFactorySupport.java        # 三套 SqlSessionFactory 的统一构造
     │   ├── AuthProperties.java               # security.*（JWT 鉴权 / 入口限流：模式、洪峰策略、四道闸参数）
     │   ├── SecurityConfig.java               # 对外 API 安全装配（enabled=true 才条件注册拦截器，按 mode 选守卫）
     │   ├── OpenApiConfig.java                # Swagger 文档增强（bearerAuth 方案，让 UI 出现 Authorize 按钮）
@@ -212,6 +216,7 @@ web3-backend
     ├── scanner/OutboxDispatchScheduler.java  # 定时触发 OutboxDispatcher（多实例靠 SKIP LOCKED）
     ├── scanner/RpcProviderProbeScheduler.java # 每 30s 探活 RPC 主节点
     ├── rpc/RpcProviderManager.java           # RPC 主备切换（实现 Web3jService，业务无感知）
+    ├── reconcile/mapper/ReconcileQueryMapper.java # 对账取数（只读从库池）
     ├── mapper/
     │   ├── BlockSyncStateMapper.java         # 游标 upsert（GREATEST 单调前移）/ 回读
     │   ├── TransferEventLogMapper.java       # INSERT IGNORE 批量写 + 对账计数
@@ -817,6 +822,7 @@ Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:TOKEN" } http://local
 | `spring.datasource.username/password` | `MYSQL_USERNAME` / `MYSQL_PASSWORD` | `root` / `root` | 账号密码 |
 | `spring.data.redis.host/port/database` | `REDIS_HOST` / `REDIS_PORT` / `REDIS_DATABASE` | `localhost:6379:0` | Redis 连接 |
 | `spring.datasource.ledger.*` | `MYSQL_LEDGER_*` | 与业务库相同 | 账本独立连接池（`ledgerDataSource` + `ledgerTransactionManager`），见 [5.15](#515-复式账本第-2-周) |
+| `spring.datasource.reconcile.*` | `MYSQL_RECONCILE_*` / `RECONCILE_POOL_*` | 与业务库相同 | 对账只读连接池（`reconcileDataSource`），生产指向从库；`read-only` 默认 true |
 | `mybatis-plus.*` | — | 下划线转驼峰、`id-type: auto` | ORM 行为 |
 | `web3.infura.project-id` | `INFURA_PROJECT_ID` | 空 | Infura Project ID |
 | `web3.infura.http-url` | — | 主网 URL | HTTP RPC 地址 |
