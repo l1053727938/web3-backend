@@ -34,7 +34,7 @@
 - **统一响应与异常处理**：`ApiResponse` 封装 + `GlobalExceptionHandler`（RPC 类异常统一转 `502`）
 - **API 文档**：SpringDoc OpenAPI 3.1（`/swagger-ui.html`、`/v3/api-docs`）
 - **可观测性**：Actuator + Micrometer Prometheus
-- **离线单元测试**：187 个 JUnit 5（含 Mockito/H2）用例（不依赖真实节点/DB/Redis，覆盖充值路由、Outbox 投递/消费幂等、账本分录、RPC 主备切换、对账数据源隔离、提币冻结/结算/解冻、参数校验与第 2 周 JWT/限流行为），`mvn test` 全绿
+- **离线单元测试**：198 个 JUnit 5（含 Mockito/H2）用例（不依赖真实节点/DB/Redis，覆盖充值路由、Outbox 投递/消费幂等、账本分录、RPC 主备切换、对账数据源隔离、提币冻结/结算/解冻、Gas 水位/EIP-1559、参数校验与第 2 周 JWT/限流行为），`mvn test` 全绿
 - **充值业务路由与落库（模块四）**：实时/补拉解出的 Transfer 事件按 `to` 地址比对平台热钱包与用户充值地址（配置中心 + `deposit_wallet` 表），
   命中则以 `(chain_id, txHash, logIndex)` 唯一键幂等写入 `deposit_record`（状态**待确认**），并在同一事务写 `outbox_message`（详见 [5.10](#510-充值业务路由与落库模块四)、[5.16](#516-outbox-消息投递与-kafka-消费者第-3-周)）
 - **复式账本（第 2 周）**：`account` 余额物化 + `ledger_entry`/`ledger_posting` 只增不改；借贷平衡、按 account_id 升序加锁、
@@ -54,6 +54,9 @@
 - **提币冻结链路（第 5 周补）**：`POST /api/chain/withdraw/erc20/apply` 按“落 INIT → 账本冻结 → 广播”执行；
   SUCCESS 由 `WithdrawSettlementScanner` 记 `WITHDRAW` 分录（用户 frozen ↓ / 平台负债 ↑），
   FAILED/REPLACED 由 `WithdrawRefundScanner` 解冻；不确定的 INIT/BROADCAST 保持冻结，不自动动钱
+- **Gas 水位与 EIP-1559（第 6 周 Day 1-2）**：`GET /api/chain/gas/water-level` 按
+  `N × 平均 gas × gasPrice` 计算热钱包目标水位与缺口；`GET /api/chain/gas/eip1559` 返回
+  `baseFee + priorityFee` 与 `maxFee = 2×baseFee + priorityFee`；计算器为纯函数并有单测
 - **对外 API 安全（第 2 周打底，默认关闭）**：`/api/chain/**` 与 `/api/ledger/**` 可选挂 JWT（HS256）鉴权拦截器（无/过期 Token→401、scope 不足→403，健康检查放行）；
   `eth_getLogs` 类日志/区块查询入口可选挂 Guava 令牌桶限流（超速率→429）；HMAC 请求签名先出设计文档（详见 [5.14](#514-对外-api-安全jwt-鉴权--入口令牌桶第-2-周打底)）
 
@@ -155,6 +158,7 @@ web3-backend
     │   ├── DataSourceConfig.java             # 业务连接池/事务管理器（@Primary）
     │   ├── LedgerDataSourceConfig.java       # 账本独立连接池 + ledgerTransactionManager
     │   ├── ReconcileDataSourceConfig.java    # 对账只读池 + reconcileSqlSessionFactory（生产指向从库）
+    │   ├── GasProperties.java                # web3.gas.*（水位目标笔数 / 单笔平均 gas）
     │   ├── MybatisFactorySupport.java        # 三套 SqlSessionFactory 的统一构造
     │   ├── AuthProperties.java               # security.*（JWT 鉴权 / 入口限流：模式、洪峰策略、四道闸参数）
     │   ├── SecurityConfig.java               # 对外 API 安全装配（enabled=true 才条件注册拦截器，按 mode 选守卫）
@@ -177,6 +181,7 @@ web3-backend
     ├── enums/Direction.java                  # CREDIT=余额增加 / DEBIT=余额减少
     ├── enums/BalanceType.java                # AVAILABLE/FROZEN 子账
     ├── controller/ChainController.java       # 链上查询 + 历史补拉 + 充值地址配置 REST API（13 个端点）
+    ├── controller/GasController.java         # Gas 水位 / EIP-1559 费用查询
     ├── controller/AuthController.java        # POST /api/auth/token 签发接口（受 issuer-access-key 保护，仅 enabled=true 注册）
     ├── controller/LedgerController.java      # /api/ledger/** 六端点（post/deposit/freeze/settle/unfreeze/reverse）
     ├── ledger/
@@ -216,6 +221,7 @@ web3-backend
     │       ├── DepositCreditService.java         # consumer_biz 幂等 + 账户解析 + 调账本
     │       ├── WithdrawApplyServiceImpl.java     # 提币申请：落 INIT → 账本冻结 → 广播
     │       ├── WithdrawSettlementServiceImpl.java # SUCCESS 结算：FROZEN ↓ / 平台负债 ↑
+    │       ├── GasInsightServiceImpl.java         # 热钱包水位 / EIP-1559 费用查询
     │       └── HistoryBackfillServiceImpl.java   # 逐页推进 + Redisson 互斥
     ├── scanner/AutoBackfillScanner.java      # 定时自动核对（游标→链高补拉，双触发 + 全局锁）
     ├── scanner/OutboxDispatchScheduler.java  # 定时触发 OutboxDispatcher（多实例靠 SKIP LOCKED）
@@ -246,6 +252,8 @@ web3-backend
     ├── util/
     │   ├── ChainParams.java                  # 入参校验（合约地址/交易哈希/区块区间，统一抛 IllegalArgumentException）
     │   ├── ChainQueryUtils.java              # 无状态链上查询封装（最新区块高度 + 异常转译）
+    │   ├── GasWaterLevelCalculator.java      # 水位阈值 = N × 平均 gas × gasPrice（纯函数）
+    │   ├── Eip1559FeeCalculator.java         # maxFee = 2×baseFee + priorityFee + 发送前校验
     │   ├── ProxyTunnel.java                  # HTTP CONNECT 隧道 + TLS 升级（wss 代理穿透）
     │   ├── JwtTokenProvider.java             # JWT 签发/校验（HS256）+ scope 与路径→权限映射
     │   ├── ClientIdentityResolver.java       # 限流分 key 身份解析：JWT sub → X-Forwarded-For → 对端地址
@@ -843,6 +851,8 @@ Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:TOKEN" } http://local
 | `web3.withdraw.settle-scan-interval-ms` | `WEB3_WITHDRAW_SETTLE_INTERVAL_MS` | 60000 | SUCCESS 提币结算扫描间隔（ms） |
 | `web3.withdraw.settle-batch-size` | `WEB3_WITHDRAW_SETTLE_BATCH_SIZE` | 100 | 单轮最多结算的 SUCCESS 提币数 |
 | `spring.task.scheduling.pool.size` | `SPRING_TASK_SCHEDULING_POOL_SIZE` | 4 | 多个 `@Scheduled` 扫描器共享的线程数（防提币 RPC 拖住 Outbox/对账） |
+| `web3.gas.water-level.target-withdrawals` | `WEB3_GAS_WATER_LEVEL_TARGET` | 50 | 水位目标：可支撑的提币笔数 N |
+| `web3.gas.water-level.avg-withdraw-gas` | `WEB3_GAS_AVG_WITHDRAW_GAS` | 60000 | 单笔提币平均 gas（ERC-20 transfer） |
 | `web3.backfill.enabled` | `WEB3_BACKFILL_ENABLED` | true | 是否加载历史补拉服务与 REST 端点（关闭后调补拉接口报“未启用”） |
 | `web3.backfill.chunk-size` | `WEB3_BACKFILL_CHUNK_SIZE` | 1000 | 补拉单页区块跨度；命中节点上限时由 `EventLogService` 自动缩跨度，无需手工调小 |
 | `web3.backfill.max-blocks-per-run` | `WEB3_BACKFILL_MAX_BLOCKS` | 0（没有单次上限） | 单次请求最多推进区块数，设正数可把大区间拆成多次调用（下次从游标自动续拉，响应 `limited=true`） |

@@ -15,4 +15,14 @@ public interface ChainService {
 
     /** 地址余额 */
     BalanceVO getBalance(String address);
+
+    /**
+     * 最新区块的 EIP-1559 baseFee（wei）。
+     *
+     * @throws IllegalStateException 链不支持 EIP-1559（区块无 baseFeePerGas）或 RPC 失败
+     */
+    BigInteger baseFee();
+
+    /** eth_maxPriorityFeePerGas：节点建议的验证者小费（wei） */
+    BigInteger maxPriorityFeePerGas();
 }

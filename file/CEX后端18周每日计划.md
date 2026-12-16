@@ -378,19 +378,21 @@
 
 ---
 
-## 【第 6 周：资产网关纵深（一）Gas 水位与归集】  ⬜
+## 【第 6 周：资产网关纵深（一）Gas 水位与归集】  🟡
 
 核心目标：热钱包 gas 低于阈值能自动补充并追踪到终态；归集批次表落地，有"逐笔 vs 攒批"的 gas 实测对比。
 
-> **状态：⬜ 未开始 · 约 10%**
+> **状态：🟡 部分完成 · 约 25%（2026-12-16）**
+> **已有**：Gas 水位/EIP-1559 纯计算器（`GasWaterLevelCalculator` / `Eip1559FeeCalculator`）、只读接口 `/api/chain/gas/water-level` 与 `/api/chain/gas/eip1559`、`ChainService.baseFee()/maxPriorityFeePerGas()`、三处改造点盘点（见 [Day1-2 文档](第六阶段/Day1-2EIP1559与Gas水位.md)）
 > **可复用**：`ChainServiceImpl.getBalance` / `GasEstimateServiceImpl` / `Erc20WithdrawServiceImpl` 可直接盘点改造点（1h 可完成）
-> **缺**：EIP-1559（全链路 legacy `gasPrice`）、水位 Job、`gas_refill_tx`、归集批次、Anvil 实测
+> **缺**：水位 Job、`gas_refill_tx`、归集批次、type-2 签名改造（第 7 周）、Anvil 实测
 
-- **Day 1-2（3h）：EIP-1559 + 现有代码盘点**
+- ✅ **Day 1-2（3h）：EIP-1559 + 现有代码盘点**
   - `baseFee` 被销毁、`priorityFee` 给验证者、`maxFee = 2*baseFee + priorityFee` 是常用估算；**`maxFee < baseFee` 直接进不了块**。
   - ✅ 读三处代码并列出改造点（1h 可完成，即前置表的链上底座盘点）：`ChainServiceImpl.getBalance`（余额查询）、`GasRepriceUtils`（提价）、`Erc20WithdrawServiceImpl`（发交易）。同时确认 `TransferStreamEngine`（WS 重连）、`TransferEventDecoder`（Input Data 解码）、`DebugTraceService`（trace）三者**本单元不动**，只作为事件入口与取数手段使用。
   - 水位阈值怎么定：不写"0.1 ETH"，写"可支撑 N 笔提币"——`阈值 = N × 单笔平均 gas × 当前 gasPrice`。N 取 50。
   - 输出：改造点清单（3 条）+ 阈值公式。
+  - 📄 已交付：[file/第六阶段/Day1-2EIP1559与Gas水位.md](第六阶段/Day1-2EIP1559与Gas水位.md)（含 `Eip1559FeeCalculatorTest` / `GasWaterLevelCalculatorTest` / `GasInsightServiceImplTest`）
 
 - **Day 3-4（3h）：水位 Job 与补充交易**
   - `GasWaterLevelJob`：每 5 分钟查热钱包余额 → 低于阈值 → 查归集账户余额 → 发补充交易 → 落 `gas_refill_tx` 表（`refill_no / tx_hash / amount / status / nonce`）。
