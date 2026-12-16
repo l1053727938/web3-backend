@@ -44,12 +44,12 @@ class WithdrawRefundServiceImplTest {
 
     @Test
     void 补偿成功应标记REFUNDED_无冻结分录也算处理完成() {
-        when(withdrawRecordMapper.selectFailedUnrefunded(100)).thenReturn(List.of(
-                failedWithdraw("WD1"), failedWithdraw("WD2")));
+        when(withdrawRecordMapper.selectUnrefundedTerminal(100)).thenReturn(List.of(
+                withdraw("WD1"), withdraw("WD2")));
         when(ledgerService.refundWithdrawFreeze("WD1")).thenReturn(entry("LE1"));
         when(ledgerService.refundWithdrawFreeze("WD2")).thenReturn(null);
 
-        int refunded = service.refundFailedWithdrawals();
+        int refunded = service.refundTerminalWithdrawals();
 
         assertThat(refunded).isEqualTo(2);
         verify(withdrawRecordMapper).markRefunded("WD1");
@@ -58,12 +58,12 @@ class WithdrawRefundServiceImplTest {
 
     @Test
     void 账本失败应保留待重试不标记REFUNDED() {
-        when(withdrawRecordMapper.selectFailedUnrefunded(100))
-                .thenReturn(List.of(failedWithdraw("WD3")));
+        when(withdrawRecordMapper.selectUnrefundedTerminal(100))
+                .thenReturn(List.of(withdraw("WD3")));
         when(ledgerService.refundWithdrawFreeze("WD3"))
                 .thenThrow(new IllegalStateException("ledger down"));
 
-        int refunded = service.refundFailedWithdrawals();
+        int refunded = service.refundTerminalWithdrawals();
 
         assertThat(refunded).isZero();
         verify(withdrawRecordMapper, never()).markRefunded("WD3");
@@ -71,16 +71,33 @@ class WithdrawRefundServiceImplTest {
 
     @Test
     void 无待补偿记录时直接返回() {
-        when(withdrawRecordMapper.selectFailedUnrefunded(100)).thenReturn(List.of());
+        when(withdrawRecordMapper.selectUnrefundedTerminal(100)).thenReturn(List.of());
 
-        assertThat(service.refundFailedWithdrawals()).isZero();
+        assertThat(service.refundTerminalWithdrawals()).isZero();
         verifyNoInteractions(ledgerService);
     }
 
-    private static WithdrawRecord failedWithdraw(String withdrawNo) {
+    @Test
+    void REPLACED终态也应解冻并标记REFUNDED() {
+        when(withdrawRecordMapper.selectUnrefundedTerminal(100))
+                .thenReturn(List.of(withdraw("WD4", "REPLACED")));
+        when(ledgerService.refundWithdrawFreeze("WD4")).thenReturn(entry("LE4"));
+
+        int refunded = service.refundTerminalWithdrawals();
+
+        assertThat(refunded).isEqualTo(1);
+        verify(ledgerService).refundWithdrawFreeze("WD4");
+        verify(withdrawRecordMapper).markRefunded("WD4");
+    }
+
+    private static WithdrawRecord withdraw(String withdrawNo) {
+        return withdraw(withdrawNo, "FAILED");
+    }
+
+    private static WithdrawRecord withdraw(String withdrawNo, String status) {
         WithdrawRecord record = new WithdrawRecord();
         record.setWithdrawNo(withdrawNo);
-        record.setStatus("FAILED");
+        record.setStatus(status);
         record.setRefundStatus("NONE");
         return record;
     }

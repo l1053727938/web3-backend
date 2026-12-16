@@ -283,6 +283,7 @@ class LedgerServiceImplTest {
         freeze.setBizType(LedgerConsts.BizType.FREEZE);
         freeze.setBizNo("WD1");
 
+        when(ledgerEntryMapper.selectByBiz(LedgerConsts.BizType.UNFREEZE, "WD1")).thenReturn(null);
         when(ledgerEntryMapper.selectByBiz(LedgerConsts.BizType.FREEZE, "WD1")).thenReturn(freeze);
         when(ledgerPostingMapper.selectByEntryId(20L)).thenReturn(List.of(
                 postingRow(11L, "DEBIT", "30", "AVAILABLE"),
@@ -316,6 +317,7 @@ class LedgerServiceImplTest {
 
     @Test
     void 提币无冻结分录时无需解冻() {
+        when(ledgerEntryMapper.selectByBiz(LedgerConsts.BizType.UNFREEZE, "WD2")).thenReturn(null);
         when(ledgerEntryMapper.selectByBiz(LedgerConsts.BizType.FREEZE, "WD2")).thenReturn(null);
 
         assertThat(service.refundWithdrawFreeze("WD2")).isNull();
@@ -323,6 +325,65 @@ class LedgerServiceImplTest {
         verify(ledgerEntryMapper, never()).insert(any(LedgerEntry.class));
         verify(ledgerPostingMapper, never()).insertBatch(anyList());
         verifyNoInteractions(accountMapper);
+    }
+
+    @Test
+    void 已手工解冻时跳过自动补偿避免重复释放() {
+        LedgerEntry manual = new LedgerEntry();
+        manual.setEntryNo("LE-MANUAL");
+        manual.setBizType(LedgerConsts.BizType.UNFREEZE);
+        manual.setBizNo("WD3");
+        when(ledgerEntryMapper.selectByBiz(LedgerConsts.BizType.UNFREEZE, "WD3")).thenReturn(manual);
+
+        LedgerEntry result = service.refundWithdrawFreeze("WD3");
+
+        assertThat(result).isSameAs(manual);
+        verify(ledgerEntryMapper, never()).selectByBiz(LedgerConsts.BizType.FREEZE, "WD3");
+        verify(ledgerEntryMapper, never()).insert(any(LedgerEntry.class));
+        verifyNoInteractions(accountMapper);
+    }
+
+    @Test
+    void 提币成功结算应扣减冻结并恢复平台负债() {
+        LedgerEntry freeze = new LedgerEntry();
+        freeze.setId(30L);
+        freeze.setEntryNo("LE30");
+        freeze.setBizType(LedgerConsts.BizType.FREEZE);
+        freeze.setBizNo("WD4");
+
+        when(ledgerEntryMapper.selectByBiz(LedgerConsts.BizType.FREEZE, "WD4")).thenReturn(freeze);
+        when(ledgerPostingMapper.selectByEntryId(30L)).thenReturn(List.of(
+                postingRow(11L, "DEBIT", "30", "AVAILABLE"),
+                postingRow(11L, "CREDIT", "30", "FROZEN")));
+        when(accountMapper.selectByIdForUpdate(11L)).thenReturn(account(11L, "70", "30", 4L));
+        when(accountMapper.selectByIdForUpdate(900101L)).thenReturn(account(900101L, "0", "0", 0L));
+        when(ledgerEntryMapper.insert(any(LedgerEntry.class))).thenAnswer(invocation -> {
+            invocation.getArgument(0, LedgerEntry.class).setId(31L);
+            return 1;
+        });
+        when(ledgerPostingMapper.insertBatch(anyList())).thenReturn(2);
+        when(accountMapper.updateBalance(any(), any(), any(), any())).thenReturn(1);
+
+        LedgerEntry settle = service.settleWithdraw("WD4", 900101L);
+
+        assertThat(settle.getBizType()).isEqualTo(LedgerConsts.BizType.WITHDRAW);
+        assertThat(settle.getBizNo()).isEqualTo("WD4");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<LedgerPosting>> rowsCaptor = ArgumentCaptor.forClass(List.class);
+        verify(ledgerPostingMapper).insertBatch(rowsCaptor.capture());
+        List<LedgerPosting> rows = rowsCaptor.getValue();
+        assertThat(rows.get(0).getAccountId()).isEqualTo(11L);
+        assertThat(rows.get(0).getDirection()).isEqualTo("DEBIT");
+        assertThat(rows.get(0).getBalanceType()).isEqualTo("FROZEN");
+        assertThat(rows.get(0).getBalanceAfter()).isEqualByComparingTo("0");
+        assertThat(rows.get(1).getAccountId()).isEqualTo(900101L);
+        assertThat(rows.get(1).getDirection()).isEqualTo("CREDIT");
+        assertThat(rows.get(1).getBalanceType()).isEqualTo("AVAILABLE");
+        assertThat(rows.get(1).getBalanceAfter()).isEqualByComparingTo("30");
+
+        verify(accountMapper).updateBalance(eq(11L), amount("70"), amount("0"), eq(4L));
+        verify(accountMapper).updateBalance(eq(900101L), amount("30"), amount("0"), eq(0L));
     }
 
     private static LedgerPosting postingRow(long accountId, String direction,

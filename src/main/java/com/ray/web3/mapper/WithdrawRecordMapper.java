@@ -127,26 +127,52 @@ public interface WithdrawRecordMapper extends BaseMapper<WithdrawRecord> {
     int touchInit(@Param("withdrawNo") String withdrawNo);
 
     /**
-     * 取待解冻补偿的 FAILED 记录（第 4 周 Day 3-4）：
-     * 只处理 {@code refund_status='NONE'}，补偿成功后置 REFUNDED，避免每轮重复扫同一笔。
+     * 取待解冻补偿的终态记录（第 4 周 Day 3-4；第 5 周扩展 REPLACED）：
+     * {@code FAILED}（节点拒绝/Revert）与 {@code REPLACED}（撤销覆盖）都不会再上链执行，
+     * 都要释放冻结；只处理 {@code refund_status='NONE'}，补偿成功后置 REFUNDED。
      */
     @Select("""
             SELECT * FROM withdraw_record
-            WHERE status = 'FAILED' AND refund_status = 'NONE'
+            WHERE status IN ('FAILED', 'REPLACED') AND refund_status = 'NONE'
             ORDER BY id
             LIMIT #{limit}
             """)
-    List<WithdrawRecord> selectFailedUnrefunded(@Param("limit") int limit);
+    List<WithdrawRecord> selectUnrefundedTerminal(@Param("limit") int limit);
 
     /**
-     * 标记解冻补偿已完成：即使原冻结分录不存在（无需解冻）也置位，防止反复扫描
+     * 标记解冻补偿已完成：即使原冻结分录不存在（无需解冻）也置位，防止反复扫描。
+     * 同样覆盖 FAILED / REPLACED，并用 refund_status 条件更新防并发重复置位。
      */
     @Update("""
             UPDATE withdraw_record
             SET refund_status = 'REFUNDED'
-            WHERE withdraw_no = #{withdrawNo} AND status = 'FAILED'
+            WHERE withdraw_no = #{withdrawNo}
+              AND status IN ('FAILED', 'REPLACED')
+              AND refund_status = 'NONE'
             """)
     int markRefunded(@Param("withdrawNo") String withdrawNo);
+
+    /**
+     * 取待结算的 SUCCESS 记录：用户冻结余额需要扣减，平台代收负债恢复。
+     * 结算成功（或历史无冻结分录）后置 SETTLED，避免每轮重复扫描。
+     */
+    @Select("""
+            SELECT * FROM withdraw_record
+            WHERE status = 'SUCCESS' AND settle_status = 'NONE'
+            ORDER BY id
+            LIMIT #{limit}
+            """)
+    List<WithdrawRecord> selectSucceededUnsettled(@Param("limit") int limit);
+
+    /** 标记成功结算完成；条件更新防并发重复置位 */
+    @Update("""
+            UPDATE withdraw_record
+            SET settle_status = 'SETTLED'
+            WHERE withdraw_no = #{withdrawNo}
+              AND status = 'SUCCESS'
+              AND settle_status = 'NONE'
+            """)
+    int markSettled(@Param("withdrawNo") String withdrawNo);
 
     /**
      * 追踪心跳：本轮未得出终态的 BROADCAST 记录回写 {@code updated_at} 使其排到队尾。

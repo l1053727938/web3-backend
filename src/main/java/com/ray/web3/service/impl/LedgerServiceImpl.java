@@ -135,6 +135,15 @@ public class LedgerServiceImpl implements LedgerService {
     @Override
     @Transactional(transactionManager = "ledgerTransactionManager", rollbackFor = Exception.class)
     public LedgerEntry refundWithdrawFreeze(String withdrawNo) {
+        // 人工/旧链路可能已经用 (UNFREEZE, withdrawNo) 解冻过；自动补偿用 _REFUND 后缀，
+        // 若不再查一次就会重复释放冻结（账户 FROZEN 是池化的，会吃掉别的订单的冻结）
+        LedgerEntry manual = ledgerEntryMapper.selectByBiz(LedgerConsts.BizType.UNFREEZE, withdrawNo);
+        if (manual != null) {
+            log.info("[ledger] 提币已手工解冻，跳过自动补偿 withdrawNo={} entryNo={}",
+                    withdrawNo, manual.getEntryNo());
+            return manual;
+        }
+
         LedgerEntry freeze = ledgerEntryMapper.selectByBiz(LedgerConsts.BizType.FREEZE, withdrawNo);
         if (freeze == null) {
             // 该提币没有走过账本冻结（例如尚未接入用户资产的早期链路），无需补偿
@@ -143,12 +152,7 @@ public class LedgerServiceImpl implements LedgerService {
         }
 
         List<LedgerPosting> postings = ledgerPostingMapper.selectByEntryId(freeze.getId());
-        LedgerPosting frozenLeg = postings.stream()
-                .filter(p -> LedgerConsts.BalanceType.FROZEN.equals(p.getBalanceType()))
-                .filter(p -> Direction.CREDIT.name().equals(p.getDirection()))
-                .findFirst()
-                .orElseThrow(() -> new LedgerPostingException(
-                        "提币冻结分录缺少 FROZEN 入账腿，无法解冻: withdrawNo=" + withdrawNo));
+        LedgerPosting frozenLeg = requireFrozenCreditLeg(postings, withdrawNo);
 
         LedgerGroup group = LedgerGroupFactory.unfreezeWithdraw(
                 withdrawNo + LedgerConsts.BizNo.WITHDRAW_REFUND_SUFFIX,
@@ -159,6 +163,40 @@ public class LedgerServiceImpl implements LedgerService {
                 withdrawNo, frozenLeg.getAccountId(), frozenLeg.getAmount().toPlainString(),
                 frozenLeg.getCurrency());
         return postInternal(group, false);
+    }
+
+    @Override
+    @Transactional(transactionManager = "ledgerTransactionManager", rollbackFor = Exception.class)
+    public LedgerEntry settleWithdraw(String withdrawNo, long platformLiabilityAccountId) {
+        LedgerEntry freeze = ledgerEntryMapper.selectByBiz(LedgerConsts.BizType.FREEZE, withdrawNo);
+        if (freeze == null) {
+            // 早期未接入冻结的提币，或手工数据：没有可扣减的冻结余额，调用方视为无需结算
+            log.info("[ledger] 提币无冻结分录，无需结算 withdrawNo={}", withdrawNo);
+            return null;
+        }
+
+        LedgerPosting frozenLeg = requireFrozenCreditLeg(
+                ledgerPostingMapper.selectByEntryId(freeze.getId()), withdrawNo);
+        LedgerGroup group = LedgerGroupFactory.withdrawSettle(
+                withdrawNo,
+                frozenLeg.getAccountId(),
+                platformLiabilityAccountId,
+                frozenLeg.getAmount(),
+                frozenLeg.getCurrency());
+        log.info("[ledger] 提币成功结算 withdrawNo={} accountId={} platformAccountId={} amount={} {}",
+                withdrawNo, frozenLeg.getAccountId(), platformLiabilityAccountId,
+                frozenLeg.getAmount().toPlainString(), frozenLeg.getCurrency());
+        return postInternal(group, false);
+    }
+
+    /** 冻结分录里必须有一条 {@code FROZEN + CREDIT} 腿，账户/金额/币种以它为准 */
+    private static LedgerPosting requireFrozenCreditLeg(List<LedgerPosting> postings, String withdrawNo) {
+        return postings.stream()
+                .filter(p -> LedgerConsts.BalanceType.FROZEN.equals(p.getBalanceType()))
+                .filter(p -> Direction.CREDIT.name().equals(p.getDirection()))
+                .findFirst()
+                .orElseThrow(() -> new LedgerPostingException(
+                        "提币冻结分录缺少 FROZEN 入账腿，无法结算/解冻: withdrawNo=" + withdrawNo));
     }
 
     @Override

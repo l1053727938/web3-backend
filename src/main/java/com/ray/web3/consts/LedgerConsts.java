@@ -21,6 +21,8 @@ public final class LedgerConsts {
         public static final String FREEZE = "FREEZE";
         /** 解冻（提币失败/撤单释放），与 FREEZE 分开避免同单号撞 uk_biz */
         public static final String UNFREEZE = "UNFREEZE";
+        /** 提币成功结算：用户 frozen ↓ / 平台代收负债恢复，与 FREEZE 分开避免同单号撞 uk_biz */
+        public static final String WITHDRAW = "WITHDRAW";
         /** 手续费 */
         public static final String FEE = "FEE";
         /** 冲正 */

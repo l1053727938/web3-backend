@@ -20,12 +20,13 @@ import java.util.List;
  * <p>
  * 符号约定：CREDIT = 余额增加，DEBIT = 余额减少（见 {@link Direction}）。
  * <p>
- * 四个场景：
+ * 五个场景：
  * <ol>
  *   <li>充值落账：用户 available ↑ / 平台代收负债 ↓</li>
- *   <li>下单冻结：用户 available ↓ / 用户 frozen ↑（总额不变）</li>
+ *   <li>下单/提币冻结：用户 available ↓ / 用户 frozen ↑（总额不变）</li>
  *   <li>成交清算：Taker frozen ↓ / Maker available ↑；手续费单独一组 FEE</li>
- *   <li>提币失败解冻：用户 frozen ↓ / 用户 available ↑（②的逆向）</li>
+ *   <li>提币失败/撤销解冻：用户 frozen ↓ / 用户 available ↑（②的逆向）</li>
+ *   <li>提币成功结算：用户 frozen ↓ / 平台代收负债 ↑（钱离开平台）</li>
  * </ol>
  * 冲正：把原组每条 posting 的方向对调，reverse_of 指向原 entry。
  */
@@ -117,6 +118,25 @@ public final class LedgerGroupFactory {
         return new LedgerGroup(LedgerConsts.BizType.UNFREEZE, withdrawNo, List.of(
                 new Posting(userAccountId, Direction.DEBIT, amount, currency, BalanceType.FROZEN),
                 new Posting(userAccountId, Direction.CREDIT, amount, currency, BalanceType.AVAILABLE)));
+    }
+
+    /**
+     * ⑤ 提币成功结算：把冻结余额真正扣掉，平台的代收负债恢复。
+     * <p>
+     * 用户 {@code FROZEN DEBIT}（钱随链上转账离开平台）；平台代收负债 {@code AVAILABLE CREDIT}
+     * （充值时的负债在资产口径下是负数，提币成功把它加回来）。bizType 用独立的
+     * {@code WITHDRAW}，与 {@code FREEZE}/{@code UNFREEZE} 共用同一 withdrawNo 也不撞
+     * {@code uk_biz}；重复结算只会返回首次分录组。
+     */
+    public static LedgerGroup withdrawSettle(String withdrawNo,
+                                             long userAccountId,
+                                             long platformLiabilityAccountId,
+                                             BigDecimal amount,
+                                             String currency) {
+        return new LedgerGroup(LedgerConsts.BizType.WITHDRAW, withdrawNo, List.of(
+                new Posting(userAccountId, Direction.DEBIT, amount, currency, BalanceType.FROZEN),
+                new Posting(platformLiabilityAccountId, Direction.CREDIT, amount, currency,
+                        BalanceType.AVAILABLE)));
     }
 
     /**

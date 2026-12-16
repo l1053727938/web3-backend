@@ -14,7 +14,7 @@ import org.springframework.stereotype.Service;
 import java.util.List;
 
 /**
- * 提币失败补偿实现（第 4 周 Day 3-4）
+ * 提币失败/撤销补偿实现（第 4 周 Day 3-4，第 5 周扩展 REPLACED）
  * <p>
  * 幂等分三层：
  * <ol>
@@ -35,9 +35,9 @@ public class WithdrawRefundServiceImpl implements WithdrawRefundService {
     private final WithdrawProperties withdrawProperties;
 
     @Override
-    public int refundFailedWithdrawals() {
+    public int refundTerminalWithdrawals() {
         int batchSize = Math.max(1, withdrawProperties.getRefundBatchSize());
-        List<WithdrawRecord> batch = withdrawRecordMapper.selectFailedUnrefunded(batchSize);
+        List<WithdrawRecord> batch = withdrawRecordMapper.selectUnrefundedTerminal(batchSize);
         if (batch.isEmpty()) {
             return 0;
         }

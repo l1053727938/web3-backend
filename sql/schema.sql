@@ -138,12 +138,14 @@ CREATE TABLE IF NOT EXISTS withdraw_record
     status          VARCHAR(24)  NOT NULL DEFAULT 'INIT' COMMENT '状态：INIT=已落库未广播，BROADCAST=已广播待确认，SUCCESS/FAILED=Day3-4 追踪回填，REPLACED=被加速/撤销交易覆盖作废',
     error_message   VARCHAR(512)          DEFAULT NULL COMMENT '失败/拒绝原因（估算 revert、节点拒接、卡单标注等）',
     refund_status   VARCHAR(16)  NOT NULL DEFAULT 'NONE' COMMENT '解冻补偿状态：NONE=未处理/无需，REFUNDED=已自动解冻',
+    settle_status   VARCHAR(16)  NOT NULL DEFAULT 'NONE' COMMENT '成功结算状态：NONE=未结算/无需，SETTLED=已扣减用户冻结并恢复平台负债',
     updated_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     UNIQUE KEY uk_withdraw_no (withdraw_no),
     UNIQUE KEY uk_chain_wallet_nonce (chain_id, from_address, nonce),
     KEY idx_status (status, updated_at),
-    KEY idx_refund (status, refund_status)
+    KEY idx_refund (status, refund_status),
+    KEY idx_settle (status, settle_status)
 ) ENGINE = InnoDB COMMENT ='提币交易记录（构造→签名→广播→追踪→加速）';
 
 -- ⚠ 本表用 CREATE TABLE IF NOT EXISTS，对已存在的库不会补列；Day 5-7 新增 accelerate_count，
@@ -152,6 +154,10 @@ CREATE TABLE IF NOT EXISTS withdraw_record
 --   ALTER TABLE withdraw_record ADD COLUMN refund_status VARCHAR(16) NOT NULL DEFAULT 'NONE'
 --       COMMENT '解冻补偿状态：NONE=未处理/无需，REFUNDED=已自动解冻' AFTER error_message;
 --   ALTER TABLE withdraw_record ADD KEY idx_refund (status, refund_status);
+--   第 5 周新增 settle_status（SUCCESS 提币结算），旧库需执行：
+--   ALTER TABLE withdraw_record ADD COLUMN settle_status VARCHAR(16) NOT NULL DEFAULT 'NONE'
+--       COMMENT '成功结算状态：NONE=未结算/无需，SETTLED=已扣减用户冻结并恢复平台负债' AFTER refund_status;
+--   ALTER TABLE withdraw_record ADD KEY idx_settle (status, settle_status);
 
 -- V1__account.sql
 -- 账户余额表：一个用户 × 一个账户类型 × 一个币种 = 一行
@@ -218,7 +224,7 @@ CREATE TABLE IF NOT EXISTS `perp_position` (
 CREATE TABLE IF NOT EXISTS `ledger_entry` (
   `id`          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   `entry_no`    VARCHAR(64)     NOT NULL                COMMENT '账本单号，全局唯一',
-  `biz_type`    VARCHAR(32)     NOT NULL                COMMENT '业务类型: DEPOSIT/TRANSFER/FREEZE/UNFREEZE/FEE/REVERSE',
+  `biz_type`    VARCHAR(32)     NOT NULL                COMMENT '业务类型: DEPOSIT/TRANSFER/FREEZE/UNFREEZE/WITHDRAW/FEE/REVERSE',
   `biz_no`      VARCHAR(128)    NOT NULL                COMMENT '业务单号，与 biz_type 联合幂等',
   `status`      VARCHAR(16)     NOT NULL DEFAULT 'SUCCESS' COMMENT 'SUCCESS/REVERSED',
   `reverse_of` BIGINT UNSIGNED NULL COMMENT '冲正时指向原 entry_id，原分录不改',

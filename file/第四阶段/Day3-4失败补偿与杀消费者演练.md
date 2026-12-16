@@ -237,8 +237,10 @@ INSERT INTO outbox_message (biz_type, biz_no, partition_key, payload, status, re
 
 ## 七、注意事项
 
-1. **补偿依赖原冻结分录**：提币链路尚未接入用户资产冻结前，`refundWithdrawFreeze` 会返回 null，
-   扫描器直接把 `refund_status` 置 REFUNDED，不会误加钱；
+1. **补偿依赖原冻结分录**：第 5 周已把提币冻结链路接上（`WithdrawApplyService`，
+   `POST /api/chain/withdraw/erc20/apply`）；旧的低层 `/erc20` 仍然不冻结，
+   `refundWithdrawFreeze` 对无冻结分录的记录返回 null，扫描器直接把 `refund_status`
+   置 REFUNDED，不会误加钱。补偿同时覆盖 `FAILED` 与 `REPLACED`；
 2. **负余额**：解冻走 `postInternal(..., false)`，冻结余额不足会失败并保留重试，
    不会把用户余额扣成负数；
 3. **消息重复**：Outbox 至少一次投递，消费端靠 `consumer_biz` 主键幂等；

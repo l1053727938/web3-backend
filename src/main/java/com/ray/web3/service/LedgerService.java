@@ -72,6 +72,16 @@ public interface LedgerService {
     LedgerEntry refundWithdrawFreeze(String withdrawNo);
 
     /**
+     * 提币成功结算：按原冻结分录反查账户/金额/币种，用户 {@code FROZEN} 扣减，
+     * 平台代收负债恢复。
+     * <p>
+     * 幂等：结算组 {@code (WITHDRAW, withdrawNo)}，重复调用返回首次分录组。
+     *
+     * @return 结算分录；原冻结分录不存在（早期未冻结的提币）时返回 null，调用方可视为无需结算
+     */
+    LedgerEntry settleWithdraw(String withdrawNo, long platformLiabilityAccountId);
+
+    /**
      * ③ 成交清算：本金与手续费分成两组分录，但在同一个事务里提交。
      * <p>
      * 本金：Taker frozen ↓ / Maker available ↑；手续费：付款方 available ↓ / 平台手续费账户 ↑。

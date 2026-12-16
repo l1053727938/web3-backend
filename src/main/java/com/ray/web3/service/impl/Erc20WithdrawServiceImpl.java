@@ -16,6 +16,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 import org.web3j.crypto.Credentials;
+import org.web3j.crypto.Hash;
 import org.web3j.protocol.Web3j;
 import org.web3j.protocol.core.methods.response.EthSendTransaction;
 
@@ -23,6 +24,8 @@ import java.math.BigInteger;
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Locale;
+import java.util.Objects;
 
 /**
  * ERC-20 提币交易服务实现（第 3 周：写与发交易）
@@ -60,8 +63,16 @@ public class Erc20WithdrawServiceImpl implements Erc20WithdrawService {
     /** 私钥凭证：首次使用时本地构建并缓存，全程只驻留内存（生产切 KMS 时替换此字段的构建来源） */
     private volatile Credentials credentials;
 
+    /** error_message 列宽 512；签名/冻结失败原因超出时截断，避免 UPDATE 因超长失败 */
+    private static final int ERROR_MESSAGE_MAX_LEN = 512;
+
     @Override
     public WithdrawRecord submitWithdraw(String tokenContract, String recipient, BigInteger rawValue) {
+        return broadcastPrepared(prepareWithdraw(tokenContract, recipient, rawValue));
+    }
+
+    @Override
+    public WithdrawRecord prepareWithdraw(String tokenContract, String recipient, BigInteger rawValue) {
         long chainId = requireChainId();
         Credentials creds = resolveCredentials();
         String from = TransactionSigner.addressOf(creds);
@@ -84,14 +95,93 @@ public class Erc20WithdrawServiceImpl implements Erc20WithdrawService {
         BigInteger nonce = nonceManagerService.allocateNext(chainId, from);
 
         // ④ 先落库 INIT：nonce/gas 一并持久化；此后任何环节崩溃，都能凭 (from, nonce) 在链上找回这笔交易
-        WithdrawRecord record = insertInitRecord(withdrawNo, chainId, from, contract, to,
+        return insertInitRecord(withdrawNo, chainId, from, contract, to,
                 rawValue, nonce, gasLimit, gasPrice);
+    }
 
-        // ⑤ 本地离线签名 + 广播（私钥不出网，出去只有签名后的裸交易 hex）
-        String signedHex = TransactionSigner.sign(
-                TransactionSigner.buildErc20Transfer(nonce, gasPrice, gasLimit, contract, data),
-                chainId, creds);
+    @Override
+    public WithdrawRecord broadcastPrepared(WithdrawRecord record) {
+        Objects.requireNonNull(record, "提币记录不能为空");
+        long chainId = requireChainId();
+        Credentials creds = resolveCredentials();
+
+        // 以 DB 为准复核：防止并发状态推进/热钱包轮换后，拿过期实体重复广播或签错账户
+        WithdrawRecord current = withdrawRecordMapper.selectByWithdrawNo(record.getWithdrawNo());
+        if (current == null || !WithdrawConsts.Status.INIT.equals(current.getStatus())) {
+            throw new IllegalStateException("仅 INIT 记录可广播，当前 status="
+                    + (current == null ? "NOT_FOUND" : current.getStatus())
+                    + " withdrawNo=" + record.getWithdrawNo());
+        }
+        if (current.getChainId() == null || current.getChainId() != chainId) {
+            throw new IllegalStateException("链 ID 已变化，拒绝广播历史记录 withdrawNo="
+                    + record.getWithdrawNo() + " recordChainId=" + current.getChainId()
+                    + " currentChainId=" + chainId);
+        }
+        String currentFrom = TransactionSigner.addressOf(creds);
+        if (!currentFrom.equalsIgnoreCase(current.getFromAddress())) {
+            throw new IllegalStateException("热钱包地址已变化，拒绝用当前私钥广播历史记录 withdrawNo="
+                    + record.getWithdrawNo() + " recordFrom=" + current.getFromAddress()
+                    + " currentFrom=" + currentFrom);
+        }
+        record = current;
+
+        String data = TransactionSigner.encodeErc20Transfer(record.getContractAddress(),
+                record.getToAddress(), new BigInteger(record.getRawValue()));
+
+        String signedHex;
+        try {
+            signedHex = TransactionSigner.sign(
+                    TransactionSigner.buildErc20Transfer(record.getNonce(), record.getGasPrice(),
+                            record.getGasLimit(), record.getContractAddress(), data),
+                    chainId, creds);
+        } catch (Exception e) {
+            // 签名失败 = 交易必然未发出：可以安全落 FAILED 并回拨 Nonce，退款扫描器随后解冻
+            String reason = truncate("签名失败: " + e.getMessage());
+            int updated = withdrawRecordMapper.markFailed(record.getWithdrawNo(), reason);
+            if (updated > 0) {
+                nonceManagerService.reallocateAfterReject(record.getChainId(), record.getFromAddress());
+            }
+            throw new IllegalStateException("提币签名失败（交易未广播，已标记 FAILED 并解冻）: "
+                    + e.getMessage(), e);
+        }
         return broadcast(record, signedHex);
+    }
+
+    @Override
+    public void abortPrepared(WithdrawRecord record, String reason) {
+        Objects.requireNonNull(record, "提币记录不能为空");
+        if (!WithdrawConsts.Status.INIT.equals(record.getStatus())) {
+            log.warn("[withdraw] 放弃准备记录时状态已变化，跳过 withdrawNo={} status={}",
+                    record.getWithdrawNo(), record.getStatus());
+            return;
+        }
+        int updated = withdrawRecordMapper.markFailed(record.getWithdrawNo(), truncate(reason));
+        if (updated > 0) {
+            nonceManagerService.reallocateAfterReject(record.getChainId(), record.getFromAddress());
+            log.warn("[withdraw] 广播前放弃提币，已标记 FAILED withdrawNo={} reason={}",
+                    record.getWithdrawNo(), reason);
+        } else {
+            log.error("[withdraw] 放弃提币回填 0 行（状态被并发推进），需人工核对 withdrawNo={} reason={}",
+                    record.getWithdrawNo(), reason);
+        }
+    }
+
+    private static String truncate(String message) {
+        if (message == null) {
+            return null;
+        }
+        return message.length() <= ERROR_MESSAGE_MAX_LEN
+                ? message : message.substring(0, ERROR_MESSAGE_MAX_LEN);
+    }
+
+    private static boolean isAlreadyKnown(String message) {
+        if (message == null) {
+            return false;
+        }
+        String lower = message.toLowerCase(Locale.ROOT);
+        return lower.contains("already known")
+                || lower.contains("known transaction")
+                || lower.contains("alreadyknown");
     }
 
     @Override
@@ -245,18 +335,42 @@ public class Erc20WithdrawServiceImpl implements Erc20WithdrawService {
             throw new IllegalStateException(msg, e);
         }
         if (response.hasError()) {
-            // 明确拒接 = 交易确定没进内存池：落 FAILED 并回拨游标复用 Nonce，防空洞卡后续
             String reason = response.getError().getMessage();
-            withdrawRecordMapper.markFailed(record.getWithdrawNo(), reason);
-            nonceManagerService.reallocateAfterReject(record.getChainId(), record.getFromAddress());
+            if (isAlreadyKnown(reason)) {
+                // 同一笔签名交易已在节点内存池：按“已广播”接管，不能用节点错误去标记失败/回拨 Nonce
+                String txHash = Hash.sha3(signedHex);
+                int updated = withdrawRecordMapper.markBroadcast(
+                        record.getWithdrawNo(), txHash, WithdrawConsts.Status.BROADCAST);
+                if (updated == 0) {
+                    log.error("[withdraw] already known 回填 0 行（状态被并发推进），需人工核对 withdrawNo={} tx={}",
+                            record.getWithdrawNo(), txHash);
+                }
+                record.setTransactionHash(txHash);
+                record.setStatus(WithdrawConsts.Status.BROADCAST);
+                log.warn("[withdraw] 节点报 already known，按已广播接管 withdrawNo={} tx={} nonce={}",
+                        record.getWithdrawNo(), txHash, record.getNonce());
+                return record;
+            }
+            // 明确拒接 = 交易确定没进内存池：落 FAILED 并回拨游标复用 Nonce，防空洞卡后续
+            int updated = withdrawRecordMapper.markFailed(record.getWithdrawNo(), truncate(reason));
+            if (updated > 0) {
+                nonceManagerService.reallocateAfterReject(record.getChainId(), record.getFromAddress());
+            } else {
+                log.error("[withdraw] 广播被拒但回填 0 行（状态被并发推进），不回拨 Nonce withdrawNo={} reason={}",
+                        record.getWithdrawNo(), reason);
+            }
             log.warn("[withdraw] 广播被节点拒绝 withdrawNo={} nonce={} reason={}",
                     record.getWithdrawNo(), record.getNonce(), reason);
             throw new IllegalStateException("广播被节点拒绝: " + reason);
         }
 
         String txHash = response.getTransactionHash();
-        withdrawRecordMapper.markBroadcast(record.getWithdrawNo(), txHash,
+        int updated = withdrawRecordMapper.markBroadcast(record.getWithdrawNo(), txHash,
                 WithdrawConsts.Status.BROADCAST);
+        if (updated == 0) {
+            log.error("[withdraw] 广播成功但回填 0 行（状态被并发推进），需人工核对 withdrawNo={} tx={}",
+                    record.getWithdrawNo(), txHash);
+        }
         record.setTransactionHash(txHash);
         record.setStatus(WithdrawConsts.Status.BROADCAST);
         log.info("[withdraw] 广播成功 withdrawNo={} tx={} nonce={} gasLimit={} gasPrice={}",

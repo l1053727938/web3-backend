@@ -4,6 +4,12 @@ server:
 spring:
   application:
     name: web3-backend
+  # 多个 @Scheduled 扫描器共享线程池；默认 1 个线程会被提币追踪/加速的 RPC 拖住，
+  # 进而延迟 Outbox、对账、退款等任务。按需调大（每个任务不保证独占线程）
+  task:
+    scheduling:
+      pool:
+        size: ${SPRING_TASK_SCHEDULING_POOL_SIZE:4}
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
     url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:web3_backend}?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&useSSL=false&allowPublicKeyRetrieval=true
@@ -308,6 +314,9 @@ web3:
     refund-scan-interval-ms: ${WEB3_WITHDRAW_REFUND_INTERVAL_MS:60000}
     refund-scan-initial-delay-ms: ${WEB3_WITHDRAW_REFUND_INITIAL_DELAY_MS:30000}
     refund-batch-size: ${WEB3_WITHDRAW_REFUND_BATCH_SIZE:100}
+    # ===== 第 5 周：SUCCESS 提币结算（冻结扣减 + 平台代收负债恢复）=====
+    settle-scan-interval-ms: ${WEB3_WITHDRAW_SETTLE_INTERVAL_MS:60000}
+    settle-batch-size: ${WEB3_WITHDRAW_SETTLE_BATCH_SIZE:100}
     # 卡单判定阈值(ms)：BROADCAST 停留超过本时长即标注为卡单（只写 error_message、不改状态），也是下方自动加速的入场门槛
     # 年龄按 created_at 计算；取值依链出块间隔定，10min ≈ ETH PoS 50 块；本地 Anvil 按需出块可设很大值关闭误报
     track-stuck-timeout-ms: ${WEB3_WITHDRAW_TRACK_STUCK_TIMEOUT_MS:600000}

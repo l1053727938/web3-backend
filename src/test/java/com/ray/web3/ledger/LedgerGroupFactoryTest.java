@@ -117,6 +117,27 @@ class LedgerGroupFactoryTest {
     }
 
     @Test
+    void 提币成功结算_用户冻结扣减_平台负债恢复() {
+        LedgerGroup group = LedgerGroupFactory.withdrawSettle(
+                "WD-2", 11L, 900101L, new BigDecimal("30"), USDT);
+
+        assertThat(group.bizType()).isEqualTo(LedgerConsts.BizType.WITHDRAW);
+        assertThat(group.bizNo()).isEqualTo("WD-2");
+
+        Posting userLeg = group.postings().get(0);
+        assertThat(userLeg.accountId()).isEqualTo(11L);
+        assertThat(userLeg.direction()).isEqualTo(Direction.DEBIT);
+        assertThat(userLeg.balanceType()).isEqualTo(BalanceType.FROZEN);
+
+        Posting platformLeg = group.postings().get(1);
+        assertThat(platformLeg.accountId()).isEqualTo(900101L);
+        assertThat(platformLeg.direction()).isEqualTo(Direction.CREDIT);
+        assertThat(platformLeg.balanceType()).isEqualTo(BalanceType.AVAILABLE);
+
+        assertBalanced(group);
+    }
+
+    @Test
     void 冲正_方向全部对调_reverseOf指向原分录() {
         LedgerEntry original = new LedgerEntry();
         original.setId(7L);

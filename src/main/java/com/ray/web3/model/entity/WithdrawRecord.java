@@ -65,6 +65,9 @@ public class WithdrawRecord {
     /** 解冻补偿状态：NONE=未处理/无需补偿，REFUNDED=已调用账本解冻（避免扫描器每轮重复处理） */
     private String refundStatus;
 
+    /** 成功结算状态：NONE=未结算/无需，SETTLED=已扣减用户 FROZEN 并恢复平台负债 */
+    private String settleStatus;
+
     private LocalDateTime updatedAt;
 
     private LocalDateTime createdAt;

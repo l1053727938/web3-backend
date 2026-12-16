@@ -8,9 +8,9 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * 提币失败补偿扫描器（第 4 周 Day 3-4）
+ * 提币终态补偿扫描器（第 4 周 Day 3-4，第 5 周扩展 REPLACED）
  * <p>
- * 周期驱动 {@link WithdrawRefundService}，把 FAILED 且未补偿的提币自动解冻。
+ * 周期驱动 {@link WithdrawRefundService}，把 FAILED / REPLACED 且未补偿的提币自动解冻。
  * 不加分布式锁：补偿本身是幂等的（账本 bizNo 唯一键 + refund_status 条件更新），
  * 多实例同时跑最多是重复查询，不会重复加钱。
  * <p>
@@ -28,7 +28,7 @@ public class WithdrawRefundScanner {
             initialDelayString = "${web3.withdraw.refund-scan-initial-delay-ms:30000}")
     public void scan() {
         try {
-            int refunded = withdrawRefundService.refundFailedWithdrawals();
+            int refunded = withdrawRefundService.refundTerminalWithdrawals();
             if (refunded > 0) {
                 log.info("[withdraw-refund] 定时补偿完成 {} 笔", refunded);
             }

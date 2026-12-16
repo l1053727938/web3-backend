@@ -1,12 +1,15 @@
 package com.ray.web3.controller;
 
+import com.ray.web3.model.dto.WithdrawApplyRequest;
 import com.ray.web3.model.dto.WithdrawSubmitRequest;
 import com.ray.web3.model.entity.WithdrawRecord;
 import com.ray.web3.model.vo.ApiResponse;
 import com.ray.web3.service.Erc20WithdrawService;
+import com.ray.web3.service.WithdrawApplyService;
 import com.ray.web3.service.WithdrawTrackingService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -36,19 +39,37 @@ public class WithdrawController {
 
     /** 提币服务受 web3.withdraw.enabled 控制，关闭时 getIfAvailable()=null，由 requireService 给明确提示 */
     private final ObjectProvider<Erc20WithdrawService> erc20WithdrawService;
+    /** 用户提币编排（冻结 + 广播），同受 web3.withdraw.enabled 门控 */
+    private final ObjectProvider<WithdrawApplyService> withdrawApplyService;
     /** 诊断能力属追踪服务（同受 enabled 门控），仅只读查询成因，不触发任何链上动作 */
     private final ObjectProvider<WithdrawTrackingService> withdrawTrackingService;
 
-    @Operation(summary = "提交 ERC-20 提币",
+    @Operation(summary = "提交 ERC-20 提币（低层执行，不冻结资产）",
             description = "同步执行到\"已广播\"并返回落库记录（status=BROADCAST 含 txHash 供后续追踪）。"
                     + "rawValue 为代币最小单位（wei 口径）十进制字符串；余额不足/合约 Revert 会在估算阶段拦下，"
-                    + "此时未消耗 Nonce。需 scope withdraw:submit")
+                    + "此时未消耗 Nonce。需 scope withdraw:submit。"
+                    + "⚠ 本入口只做链上执行，不冻结用户账本余额；面向用户的提币请用 POST /erc20/apply")
     @PostMapping("/erc20")
     public ApiResponse<WithdrawRecord> submitErc20(@RequestBody WithdrawSubmitRequest request) {
         BigInteger rawValue = parseRawValue(request.rawValue());
         WithdrawRecord record = requireService()
                 .submitWithdraw(request.tokenContract(), request.recipient(), rawValue);
         return ApiResponse.ok(record);
+    }
+
+    @Operation(summary = "用户提币申请（落 INIT + 冻结 + 广播）",
+            description = "顺序：解析用户账户 → 落 INIT → 冻结用户可用余额 → 签名广播。"
+                    + "冻结失败会标记 FAILED 且不广播；广播结果不确定时保持 INIT，由 INIT 接管/退款扫描器收敛。"
+                    + "userId 为账本 account.user_id；currency 必须与合约配置一致。需 scope withdraw:submit")
+    @PostMapping("/erc20/apply")
+    public ApiResponse<WithdrawRecord> applyErc20(@Valid @RequestBody WithdrawApplyRequest request) {
+        BigInteger rawValue = parseRawValue(request.rawValue());
+        WithdrawApplyService service = withdrawApplyService.getIfAvailable();
+        if (service == null) {
+            throw new IllegalStateException("提币编排服务未启用（web3.withdraw.enabled=false）");
+        }
+        return ApiResponse.ok(service.apply(request.userId(), request.tokenContract(),
+                request.recipient(), rawValue, request.currency()));
     }
 
     @Operation(summary = "查询提币记录",

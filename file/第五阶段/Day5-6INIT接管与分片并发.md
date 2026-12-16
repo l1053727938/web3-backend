@@ -395,3 +395,96 @@ cast rpc evm_revert $SNAP --rpc-url http://127.0.0.1:8545
 2. **Reorg 完整合约级演练未执行**：本轮用伪造 txHash 模拟 receipt 消失，scanner 侧等价；
 3. **毒消息 DLQ**（上一日遗留）：消费端仍是无限重试，会阻塞分区；
 4. **差异处置闭环**：`reconcile_diff.status` 目前只有 OPEN，补记/冲正/核销的动作未接。
+
+---
+
+## 七、附：提币冻结链路（第 5 周补）
+
+### 7.1 背景
+
+在补这条链路之前，`submitWithdraw` 只做 Gas 估算、Nonce、落 `INIT`、签名广播，
+参数没有 `userId`，也不调用账本——**不会冻结任何用户资产**。所以本文 0.1 的
+“资金已冻结”只是完整 CEX 提币编排的假设前提。现在把账本侧补齐。
+
+### 7.2 完整流程
+
+```text
+POST /api/chain/withdraw/erc20/apply
+  │  userId / tokenContract / recipient / rawValue / currency
+  ▼
+WithdrawApplyService
+  1) 校验收款账户、币种白名单、平台负债账户币种
+  2) prepareWithdraw：Gas 估算 → 分配 Nonce → 落 INIT
+  3) ledger.freeze(withdrawNo)：AVAILABLE → FROZEN
+  4) broadcastPrepared：签名 + 广播
+       ├─ 成功       → BROADCAST → 追踪确认 → SUCCESS
+       ├─ 节点拒绝   → FAILED   → 退款扫描器解冻
+       └─ 网络不确定 → 保持 INIT → INIT 接管按链上事实判定
+```
+
+关键顺序：**先落 INIT、再冻结、最后广播**。冻结失败会 `abortPrepared`（标记 FAILED +
+回拨 Nonce）且绝不广播；这样不会出现“链上已转出、账本没扣钱”，也不会出现
+“有冻结、无提币记录”的孤儿资金。
+
+### 7.3 账本分录
+
+| 业务类型 | biz_no | 用户侧 | 平台侧 | 触发 |
+|---|---|---|---|---|
+| `FREEZE` | `withdrawNo` | AVAILABLE DEBIT | FROZEN CREDIT（同账户） | 申请冻结 |
+| `WITHDRAW` | `withdrawNo` | FROZEN DEBIT | AVAILABLE CREDIT（代收负债） | SUCCESS 结算 |
+| `UNFREEZE` | `withdrawNo_REFUND` | FROZEN DEBIT | AVAILABLE CREDIT（同账户） | FAILED / REPLACED 解冻 |
+
+结算与解冻都从原 `(FREEZE, withdrawNo)` 分录反查账户/金额/币种，避免提币表与账本
+两处口径不一致；幂等键分别是 `(WITHDRAW, withdrawNo)` 与
+`(UNFREEZE, withdrawNo_REFUND)`。
+
+### 7.4 状态与扫描器
+
+| 状态 | 资金动作 | 驱动 |
+|---|---|---|
+| `INIT` | 已冻结，等待链上事实 | `WithdrawInitRecoveryScanner`（默认 60s） |
+| `BROADCAST` | 已冻结，等待确认 | `WithdrawStatusTracker`（默认 60s，`@Scheduled` 已恢复） |
+| `SUCCESS` | 扣减冻结、恢复平台负债 | `WithdrawSettlementScanner`（`settle_status` NONE→SETTLED） |
+| `FAILED` / `REPLACED` | 解冻回可用 | `WithdrawRefundScanner`（`refund_status` NONE→REFUNDED） |
+
+- 结算/解冻都是“先调账本、成功后才回写状态”，账本失败下轮重试；
+- 账本调用前会先查 `(UNFREEZE, withdrawNo)`，人工已解冻的记录不会再自动释放；
+- `INIT` 无法证明是否上链时仍保持冻结（不确定不动钱）；`BROADCAST` 无收据时由
+  追踪/加速/人工处理，不自动判失败。
+
+### 7.5 配置
+
+```yaml
+web3:
+  withdraw:
+    settle-scan-interval-ms: 60000
+    settle-batch-size: 100
+    # 追踪/加速的 @Scheduled 已恢复，默认 60s；XXL-Job 仍可并行触发（Redisson 锁去重）
+spring:
+  task:
+    scheduling:
+      pool:
+        size: 4   # 多扫描器共享线程池，避免提币 RPC 拖住 Outbox/对账
+```
+
+平台负债账户复用 `web3.deposit.consumer.platform-liability-account-id`；
+申请时会校验该账户币种与请求币种一致，避免“链上成功、结算永远失败”。
+
+### 7.6 已知限制
+
+1. **崩溃窗口**：冻结成功后、广播前进程崩溃，会留下“INIT + 已冻结”，INIT 接管
+   无法证明交易未发出，只能人工处理；这是“不确定不动钱”的代价。
+2. **REPLACED 竞态**：撤销交易进池后原交易仍可能先被打包；退款扫描器目前按状态
+   直接解冻，生产应增加原交易 receipt/确认数校验或人工复核。
+3. **鉴权**：当前 `JwtAuthInterceptor` 的校验逻辑被注释，`userId` 由请求体传入，
+   该接口按内部/运维接口使用；对外开放前必须改为从认证主体取 userId。
+4. **申请幂等**：没有 `clientRequestId`，客户端超时重试会生成新 `withdrawNo` 并再次
+   冻结；当前约束“不要自动重试，按返回单号查询”。
+5. **多币种**：平台负债账户是单一配置 id，非该币种会被申请阶段拒绝；扩展多币种时
+   需要按币种配置账户。
+
+### 7.7 测试
+
+`WithdrawApplyServiceTest`（5）、`WithdrawSettlementServiceImplTest`（4）、
+`WithdrawRefundServiceImplTest`（4，含 REPLACED）、`LedgerGroupFactoryTest` 的
+`withdrawSettle` 用例、`LedgerServiceImplTest` 的结算/手工解冻用例。

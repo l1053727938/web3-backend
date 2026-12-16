@@ -95,6 +95,14 @@ public class WithdrawProperties {
     /** 单轮最多补偿条数：限批防一次性打爆账本连接池 */
     private int refundBatchSize = 100;
 
+    // ===== 第 5 周：SUCCESS 提币结算（冻结扣减 + 平台负债恢复）=====
+
+    /** 结算扫描间隔(ms)：SUCCESS 且 settle_status=NONE 的提币由账本反查原冻结分录后扣减 */
+    private long settleScanIntervalMs = 60000L;
+
+    /** 单轮最多结算条数：限批防一次性打爆账本连接池 */
+    private int settleBatchSize = 100;
+
     // ===== Day 5-7：卡单加速（Replace-by-fee）与撤销覆盖 =====
 
     /** 自动加速开关：关闭时只标注卡单不提价重播（仍可人工调加速/撤销接口），与追踪开关解耦便于单独灰度 */
