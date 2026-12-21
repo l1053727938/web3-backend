@@ -181,6 +181,41 @@ mysql -e "SELECT status FROM gas_refill_tx ORDER BY id DESC LIMIT 1;"
 
 > 没有 Anvil/MySQL 的环境只能跑离线单测；手工记录需在可用环境补。
 
+### 7.1 演练记录（2026-12-21，本地 Anvil + MySQL）
+
+**环境**：Anvil `chainId=31337`；MySQL 8（Docker）；应用以
+`WEB3_GAS_REFILL_ENABLED=true`、归集账户 = Anvil #1、`track-confirmations=0` 启动。
+
+**构造与结果**：
+
+1. 热钱包（Anvil #0）余额从 10000 ETH 调到 `0.001 ETH`；
+2. `GET /api/chain/gas/water-level`：
+   `balanceWei=1000000000000000`、`gasPriceWei=2400000000`、
+   `thresholdWei=7200000000000000`、`deficitWei=6200000000000000`、`needsTopUp=true`；
+3. `POST /api/chain/gas/refill/run`：
+   ```json
+   {
+     "outcome": "BROADCAST",
+     "refillNo": "GR202612211533348466a5fe46df13f7ae6",
+     "txHash": "0xda8e49fd59d65fbff772077db78113865c389a0d8d1a75a9c83ce369ef65715f",
+     "amountWei": 6200000000000000,
+     "deficitWei": 6200000000000000
+   }
+   ```
+4. `GasRefillTracker`（2s 一轮、确认数 0）在数秒内把记录推进到 SUCCESS：
+   `gas_refill_tx` 行：
+   `status=SUCCESS`、`nonce=0`、`from=0x7099...`、`to=0xf39f...`、
+   `amount_wei=6200000000000000`、`transaction_hash=0xda8e...`；
+5. 热钱包余额 `0.001 → 0.0072 ETH`（补足到阈值），归集账户余额相应减少（含 gas）；
+6. 隔离校验：
+   - `wallet_nonce.next_nonce` 仍为 3（未被补充交易使用）；
+   - `gas_refill_nonce.next_nonce` 从无到 1；
+   - `withdraw_record` 共 3 条、最大 hash 未变化；
+   - `SELECT COUNT(*) FROM withdraw_record WHERE transaction_hash='0xda8e...'` = 0；
+7. 再把热钱包余额调到 `0.01 ETH`，`POST /refill/run` 返回 `NO_DEFICIT`，不会重复补充。
+
+> 说明：本地把 `track-confirmations=0` 便于即时验收；生产默认 12，需等确认数达标才落 SUCCESS。
+
 ---
 
 ## 八、代码位置

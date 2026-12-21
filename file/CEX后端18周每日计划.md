@@ -20,7 +20,7 @@
 | W3 | U2-a outbox + Kafka | ✅ 100% | outbox_message + 投递器 + Redis/Kafka 通道 + consumer_biz 消费者 + 26 个相关单测/H2 回滚测试；Kafka 容器验证 healthy，应用端到端待本机 MySQL 凭据实跑 |
 | W4 | U2-b 重试 + 对账起头 | 🟡 95% | 已有 RetryPolicy + Outbox DLQ、FAILED/REPLACED 自动解冻、lag 指标、三方关联 SQL/差异查询、RPC 主备容灾、提币冻结→SUCCESS 结算（第5周补）；杀消费者演练已执行（5 笔全入账、重复 0），演练发现并修复懒开户快照/消费端丢消息两处缺陷；缺消费端 DLQ、投递器事务外发送、完整 ReconcileJob（第5周） |
 | W5 | U3 对账与差错处置 | 🟡 15% | 已有 decimals 快照与单号体系；`INIT` 三态规则已设计、代码未写 |
-| W6 | U3.5-a 水位 + 归集 | 🟡 55% | 已有水位/EIP-1559 查询、补充 Job + `gas_refill_tx`/独立 nonce、补充追踪、10 QPS 发送限流；缺归集批次、type-2 签名、Anvil 实测 |
+| W6 | U3.5-a 水位 + 归集 | 🟡 60% | 已有水位/EIP-1559 查询、补充 Job + `gas_refill_tx`/独立 nonce、补充追踪、10 QPS 发送限流；本地 Anvil 已跑出真实补充记录；缺归集批次、type-2 签名、归集 gas 实测 |
 | W7 | U3.5-b 手续费 + M1 | ⬜ 5% | `GasRepriceUtils` 三段结构可复用；`fee`/分录/type-2 全缺 |
 | W8 | U4-a 委托语义 + 状态机 | ⬜ 0% | 无订单域；提币状态机可作设计参照 |
 | W9 | U4-b 竞态 + 幂等 + 订单簿 | ⬜ 5% | 条件更新习惯已有；差额退回/幂等/订单簿全缺 |
@@ -382,7 +382,7 @@
 
 核心目标：热钱包 gas 低于阈值能自动补充并追踪到终态；归集批次表落地，有"逐笔 vs 攒批"的 gas 实测对比。
 
-> **状态：🟡 部分完成 · 约 55%（2026-12-21）**
+> **状态：🟡 部分完成 · 约 60%（2026-12-21）**
 > **已有**：Gas 水位/EIP-1559 纯计算器与只读接口、`GasWaterLevelJob`、`gas_refill_tx` + `gas_refill_nonce` 独立 nonce、`GasRefillTracker` 收据追踪、全局 10 QPS 发交易令牌桶、三处改造点盘点（见 [Day1-2 文档](第六阶段/Day1-2EIP1559与Gas水位.md)、[Day3-4 文档](第六阶段/Day3-4Gas水位Job与补充交易.md)）
 > **可复用**：`ChainServiceImpl.getBalance` / `GasEstimateServiceImpl` / `Erc20WithdrawServiceImpl` 可直接盘点改造点（1h 可完成）
 > **缺**：归集批次 `sweep_batch/item`、type-2 签名改造（第 7 周）、Anvil 真实补充记录/归集 gas 实测
@@ -401,7 +401,7 @@
   - 追踪：复用 `WithdrawStatusTracker` 的双通道（WS 订阅 + HTTP 轮询），但用独立的任务表。
   - ➕ 批量任务限频（1h，本周余量）：归集、补充、提币这类**批量发送统一过本地令牌桶**（复用现成的 `BoundedQueueRateLimiter` / `LeakyBucketRateLimiter`，或 Guava `RateLimiter`，建议 10 QPS）。理由：节点按 IP 限频，一次 50 笔连发触发 429，封的是热钱包整个出口——单笔重试救不了，只能等解封。桶要放在"发交易之前"而不是"任务调度层"，保证任何入口进来的发送都被平滑。
   - 输出：Job + 补充链路 + 一条真实补充交易记录。
-  - 📄 已交付：[file/第六阶段/Day3-4Gas水位Job与补充交易.md](第六阶段/Day3-4Gas水位Job与补充交易.md)（`GasRefillServiceImplTest` 10 / `GasRefillTrackingServiceImplTest` 5 / `GasRefillNonceServiceImplTest` 3；真实链上记录需 Anvil 环境补）
+  - 📄 已交付：[file/第六阶段/Day3-4Gas水位Job与补充交易.md](第六阶段/Day3-4Gas水位Job与补充交易.md)（`GasRefillServiceImplTest` 10 / `GasRefillTrackingServiceImplTest` 5 / `GasRefillNonceServiceImplTest` 3；已在本地 Anvil + MySQL 跑出一条真实补充记录并校验 nonce/withdraw_record 隔离）
 
 - **Day 5-6（4h）：归集与实测**
   - `sweep_batch`（批次：`batch_no / currency / total_amount / item_count / status`）+ `sweep_item`（`batch_no / from_address / amount / tx_hash / status`）。
