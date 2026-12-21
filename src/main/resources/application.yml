@@ -9,7 +9,7 @@ spring:
   task:
     scheduling:
       pool:
-        size: ${SPRING_TASK_SCHEDULING_POOL_SIZE:4}
+        size: ${SPRING_TASK_SCHEDULING_POOL_SIZE:8}
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
     url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:web3_backend}?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&useSSL=false&allowPublicKeyRetrieval=true
@@ -336,11 +336,31 @@ web3:
 
   # ============ 第 6 周 Day 1-2：Gas 水位 / EIP-1559 ============
   gas:
+    # 全局限流：提币/补充/后续归集共用一个令牌桶（QPS）；<=0 不限流（仅本地调试）
+    send-qps: ${WEB3_GAS_SEND_QPS:10}
     water-level:
       # 目标可支撑提币笔数 N：阈值 = N × 单笔平均 gas × 当前 gasPrice
       target-withdrawals: ${WEB3_GAS_WATER_LEVEL_TARGET:50}
       # ERC-20 transfer 单笔平均 gas（普通转账约 5-6 万）
       avg-withdraw-gas: ${WEB3_GAS_AVG_WITHDRAW_GAS:60000}
+    # ===== 第 6 周 Day 3-4：水位 Job 与补充交易 =====
+    refill:
+      # 默认关闭；必须显式配置归集账户私钥才可能发交易
+      enabled: ${WEB3_GAS_REFILL_ENABLED:false}
+      # 归集账户私钥（0x+64 hex）：仅本地/测试网可直接配置，生产切 KMS
+      from-private-key: ${WEB3_GAS_REFILL_FROM_PRIVATE_KEY:}
+      # 每 5 分钟检查一次水位
+      interval-ms: ${WEB3_GAS_REFILL_INTERVAL_MS:300000}
+      # 低于该补充金额就不发（避免补充额还不够覆盖一笔 gas）
+      min-top-up-wei: ${WEB3_GAS_REFILL_MIN_TOP_UP_WEI:5000000000000000}
+      # 单次补充封顶
+      max-top-up-wei: ${WEB3_GAS_REFILL_MAX_TOP_UP_WEI:1000000000000000000}
+      # 原生 ETH 转账 gas limit
+      gas-limit: ${WEB3_GAS_REFILL_GAS_LIMIT:21000}
+      # 补充交易追踪
+      track-interval-ms: ${WEB3_GAS_REFILL_TRACK_INTERVAL_MS:60000}
+      track-batch-size: ${WEB3_GAS_REFILL_TRACK_BATCH_SIZE:100}
+      track-confirmations: ${WEB3_GAS_REFILL_TRACK_CONFIRMATIONS:12}
 
 # ============ 对外 API 安全（第 2 周：鉴权打底 + 入口限流，默认关闭不影响本地开发）============
 security:

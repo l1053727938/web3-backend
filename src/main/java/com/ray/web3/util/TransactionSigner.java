@@ -95,6 +95,18 @@ public final class TransactionSigner {
     }
 
     /**
+     * 组装原生 ETH 转账（第 6 周 Day 3-4：Gas 水位补充）：
+     * 从归集账户向热钱包转 {@code value} wei，{@code data} 为空，gasLimit 固定 21000。
+     *
+     * @param to    收款地址（热钱包）
+     * @param value 转账金额（wei，>0）
+     */
+    public static RawTransaction buildNativeTransfer(BigInteger nonce, BigInteger gasPrice, BigInteger gasLimit,
+                                                     String to, BigInteger value) {
+        return RawTransaction.createEtherTransaction(nonce, gasPrice, gasLimit, to, value);
+    }
+
+    /**
      * 本地离线签名：RawTransaction + 私钥 + 链 ID → EIP-155 签名的裸交易 hex（0x 前缀），
      * 输出即可直接喂给 eth_sendRawTransaction
      */

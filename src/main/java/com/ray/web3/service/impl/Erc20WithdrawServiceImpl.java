@@ -10,6 +10,7 @@ import com.ray.web3.service.Erc20WithdrawService;
 import com.ray.web3.service.GasEstimateService;
 import com.ray.web3.service.NonceManagerService;
 import com.ray.web3.util.GasRepriceUtils;
+import com.ray.web3.util.TransactionSendLimiter;
 import com.ray.web3.util.TransactionSigner;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -59,6 +60,8 @@ public class Erc20WithdrawServiceImpl implements Erc20WithdrawService {
     private final GasEstimateService gasEstimateService;
     private final NonceManagerService nonceManagerService;
     private final WithdrawRecordMapper withdrawRecordMapper;
+    /** 全局发交易令牌桶：与补充/归集共用，所有 eth_sendRawTransaction 前必须 acquire */
+    private final TransactionSendLimiter transactionSendLimiter;
 
     /** 私钥凭证：首次使用时本地构建并缓存，全程只驻留内存（生产切 KMS 时替换此字段的构建来源） */
     private volatile Credentials credentials;
@@ -307,6 +310,7 @@ public class Erc20WithdrawServiceImpl implements Erc20WithdrawService {
     private String sendReplacement(WithdrawRecord record, String signedHex, String action) {
         EthSendTransaction response;
         try {
+            transactionSendLimiter.acquire();
             response = web3j.ethSendRawTransaction(signedHex).send();
         } catch (Exception e) {
             throw new IllegalStateException(action + "交易广播结果不确定（网络/超时），保持原状待下一轮: "
@@ -327,6 +331,7 @@ public class Erc20WithdrawServiceImpl implements Erc20WithdrawService {
     private WithdrawRecord broadcast(WithdrawRecord record, String signedHex) {
         EthSendTransaction response;
         try {
+            transactionSendLimiter.acquire();
             response = web3j.ethSendRawTransaction(signedHex).send();
         } catch (Exception e) {
             String msg = "广播结果不确定（网络/超时），保留 INIT 锚点 nonce=" + record.getNonce()

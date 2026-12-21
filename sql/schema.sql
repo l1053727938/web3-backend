@@ -118,6 +118,43 @@ CREATE TABLE IF NOT EXISTS wallet_nonce
     UNIQUE KEY uk_chain_address (chain_id, address)
 ) ENGINE = InnoDB COMMENT ='发交易钱包的 Nonce 分配游标';
 
+-- Gas 补充账户的独立 Nonce 游标（第 6 周 Day 3-4）
+-- 与上方 wallet_nonce 完全隔离：补充交易和提币各用各的计数器，互不抢 Nonce。
+CREATE TABLE IF NOT EXISTS gas_refill_nonce
+(
+    id         BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '主键',
+    chain_id   BIGINT      NOT NULL COMMENT '链ID，Sepolia=11155111',
+    address    VARCHAR(64) NOT NULL COMMENT '补充账户地址（小写），即交易发送方',
+    next_nonce BIGINT      NOT NULL COMMENT '下一个待分配的 Nonce（分配即推进）',
+    updated_at DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    created_at DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    UNIQUE KEY uk_refill_chain_address (chain_id, address)
+) ENGINE = InnoDB COMMENT ='Gas 补充账户的 Nonce 分配游标（与提币 nonce 隔离）';
+
+-- Gas 补充交易记录（第 6 周 Day 3-4）
+-- 热钱包余额低于水位阈值时，从归集账户转原生 ETH；hash 只写本表，绝不写 withdraw_record。
+CREATE TABLE IF NOT EXISTS gas_refill_tx
+(
+    id               BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '主键',
+    refill_no        VARCHAR(64)  NOT NULL COMMENT '补充单号（GR 前缀）',
+    chain_id         BIGINT       NOT NULL COMMENT '链ID',
+    from_address     VARCHAR(64)  NOT NULL COMMENT '归集/补充账户地址（小写）',
+    to_address       VARCHAR(64)  NOT NULL COMMENT '热钱包地址（小写）',
+    amount_wei       VARCHAR(78)  NOT NULL COMMENT '补充金额（wei，uint256 字符串）',
+    gas_price        VARCHAR(78)  NOT NULL COMMENT 'gas 单价（wei）',
+    gas_limit        BIGINT       NOT NULL COMMENT 'gas 上限（原生转账固定 21000）',
+    nonce            BIGINT       NOT NULL COMMENT '补充账户独立 Nonce',
+    raw_tx           VARCHAR(4096)         DEFAULT NULL COMMENT '已签名裸交易；网络不确定时原样重发',
+    transaction_hash VARCHAR(80)           DEFAULT NULL COMMENT '链上交易哈希（仅本表，绝不写 withdraw_record）',
+    status           VARCHAR(24)  NOT NULL DEFAULT 'INIT' COMMENT '状态：INIT=已落库未广播/结果不确定，BROADCAST=已广播待确认，SUCCESS/FAILED=追踪终态',
+    error_message    VARCHAR(512)          DEFAULT NULL COMMENT '失败/拒绝原因',
+    updated_at       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    created_at       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    UNIQUE KEY uk_refill_no (refill_no),
+    UNIQUE KEY uk_refill_chain_from_nonce (chain_id, from_address, nonce),
+    KEY idx_refill_status (status, updated_at)
+) ENGINE = InnoDB COMMENT ='Gas 水位补充交易（独立 nonce / 独立追踪）';
+
 -- 提币记录表（第 3 周初步）：先落库后广播（INIT→BROADCAST），广播超时结果不确定时
 -- 依据本行记录的 nonce 上链查询判定，而非盲目重试（防双发）。金额列同充值侧口径用字符串：
 -- uint256 最多 78 位，MySQL DECIMAL 最大 65 位容不下

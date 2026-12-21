@@ -464,7 +464,7 @@ spring:
   task:
     scheduling:
       pool:
-        size: 4   # 多扫描器共享线程池，避免提币 RPC 拖住 Outbox/对账
+        size: 8   # 多扫描器共享线程池，避免提币/补充 RPC 拖住 Outbox/对账
 ```
 
 平台负债账户复用 `web3.deposit.consumer.platform-liability-account-id`；

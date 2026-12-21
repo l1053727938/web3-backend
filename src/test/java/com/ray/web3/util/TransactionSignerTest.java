@@ -4,6 +4,7 @@ import com.ray.web3.consts.PatternConsts;
 import org.junit.jupiter.api.Test;
 import org.web3j.crypto.Credentials;
 import org.web3j.crypto.RawTransaction;
+import org.web3j.crypto.TransactionDecoder;
 
 import java.math.BigInteger;
 
@@ -96,5 +97,28 @@ class TransactionSignerTest {
         String erc20Hex = TransactionSigner.sign(erc20, CHAIN_ID, creds);
         assertNotEquals(emptyHex, erc20Hex);
         assertTrue(emptyHex.length() < erc20Hex.length(), "空交易 data 为空，RLP 长度必然小于带 68 字节 calldata 的转账");
+    }
+
+    @Test
+    void buildNativeTransferCarriesValueToRecipient() {
+        Credentials creds = TransactionSigner.credentialsOf(ANVIL_PK_0);
+        String to = "0x70997970c51812dc3a010c7d01b50e0d17dc79c8";
+        BigInteger nonce = BigInteger.valueOf(9L);
+        BigInteger gasPrice = BigInteger.valueOf(20_000_000_000L);
+        BigInteger gasLimit = BigInteger.valueOf(21_000L);
+        BigInteger value = new BigInteger("1000000000000000000");
+
+        RawTransaction raw = TransactionSigner.buildNativeTransfer(nonce, gasPrice, gasLimit, to, value);
+        assertEquals(value, raw.getValue());
+        assertEquals("", raw.getData());
+        assertEquals(nonce, raw.getNonce());
+
+        RawTransaction decoded = TransactionDecoder.decode(
+                TransactionSigner.sign(raw, CHAIN_ID, creds));
+        assertTrue(decoded.getTo().equalsIgnoreCase(to), "解码后的收款地址必须一致");
+        assertEquals(value, decoded.getValue());
+        assertEquals(nonce, decoded.getNonce());
+        assertEquals(gasPrice, decoded.getGasPrice());
+        assertEquals(gasLimit, decoded.getGasLimit());
     }
 }

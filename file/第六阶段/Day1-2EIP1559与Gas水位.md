@@ -172,8 +172,8 @@ curl -s http://localhost:8080/api/chain/gas/eip1559 | jq
 | 内容 | 本 Day | 后续 |
 |---|---|---|
 | 水位计算/查询 | ✅ | —— |
-| 自动补充 Job、`gas_refill_tx`、独立 nonce | ⬜ | 第 6 周 Day 3-4 |
-| 批量发送限频（10 QPS） | ⬜ | 第 6 周 Day 3-4 余量 |
+| 自动补充 Job、`gas_refill_tx`、独立 nonce | ✅ Day 3-4 | [Day3-4 文档](Day3-4Gas水位Job与补充交易.md) |
+| 批量发送限频（10 QPS） | ✅ Day 3-4 | `TransactionSendLimiter` |
 | 归集批次 `sweep_batch/item` | ⬜ | 第 6 周 Day 5-6 |
 | type-2 签名重载、priority 提价 | ⬜ | 第 7 周 Day 3-4 |
 | `fee` / `gas_cost` 列与手续费分录 | ⬜ | 第 7 周 Day 1-2 |
