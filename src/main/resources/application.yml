@@ -362,6 +362,24 @@ web3:
       track-batch-size: ${WEB3_GAS_REFILL_TRACK_BATCH_SIZE:100}
       track-confirmations: ${WEB3_GAS_REFILL_TRACK_CONFIRMATIONS:12}
 
+  # ============ 第 6 周 Day 5-6：归集 ============
+  sweep:
+    # 默认关闭；必须显式配置归集目标地址才可能转用户地址资产
+    enabled: ${WEB3_SWEEP_ENABLED:false}
+    to-address: ${WEB3_SWEEP_TO_ADDRESS:}
+    # 归集下限（展示精度，按代币 decimals 换算成 raw）
+    min-amount: ${WEB3_SWEEP_MIN_AMOUNT:10}
+    # 单地址待归集币种数上限（超过则本轮跳过该地址）
+    max-currencies-per-address: ${WEB3_SWEEP_MAX_CURRENCIES_PER_ADDRESS:3}
+    # 单轮最多扫描的充值地址数
+    max-addresses-per-run: ${WEB3_SWEEP_MAX_ADDRESSES_PER_RUN:100}
+    # 白名单（合约地址）；留空回退 web3.deposit.token-symbols
+    token-whitelist: []
+    interval-ms: ${WEB3_SWEEP_INTERVAL_MS:3600000}
+    track-interval-ms: ${WEB3_SWEEP_TRACK_INTERVAL_MS:60000}
+    track-batch-size: ${WEB3_SWEEP_TRACK_BATCH_SIZE:100}
+    track-confirmations: ${WEB3_SWEEP_TRACK_CONFIRMATIONS:12}
+
 # ============ 对外 API 安全（第 2 周：鉴权打底 + 入口限流，默认关闭不影响本地开发）============
 security:
   # JWT 鉴权：拦截 /api/chain/**（actuator 健康检查/swagger 不拦），无 Token=401、过期或签名无效=401、scope 不足=403

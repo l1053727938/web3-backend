@@ -34,7 +34,7 @@
 - **统一响应与异常处理**：`ApiResponse` 封装 + `GlobalExceptionHandler`（RPC 类异常统一转 `502`）
 - **API 文档**：SpringDoc OpenAPI 3.1（`/swagger-ui.html`、`/v3/api-docs`）
 - **可观测性**：Actuator + Micrometer Prometheus
-- **离线单元测试**：217 个 JUnit 5（含 Mockito/H2）用例（不依赖真实节点/DB/Redis，覆盖充值路由、Outbox 投递/消费幂等、账本分录、RPC 主备切换、对账数据源隔离、提币冻结/结算/解冻、Gas 水位/EIP-1559/补充交易、参数校验与第 2 周 JWT/限流行为），`mvn test` 全绿
+- **离线单元测试**：238 个 JUnit 5（含 Mockito/H2）用例（不依赖真实节点/DB/Redis，覆盖充值路由、Outbox 投递/消费幂等、账本分录、RPC 主备切换、对账数据源隔离、提币冻结/结算/解冻、Gas 水位/EIP-1559/补充交易/归集、参数校验与第 2 周 JWT/限流行为），`mvn test` 全绿
 - **充值业务路由与落库（模块四）**：实时/补拉解出的 Transfer 事件按 `to` 地址比对平台热钱包与用户充值地址（配置中心 + `deposit_wallet` 表），
   命中则以 `(chain_id, txHash, logIndex)` 唯一键幂等写入 `deposit_record`（状态**待确认**），并在同一事务写 `outbox_message`（详见 [5.10](#510-充值业务路由与落库模块四)、[5.16](#516-outbox-消息投递与-kafka-消费者第-3-周)）
 - **复式账本（第 2 周）**：`account` 余额物化 + `ledger_entry`/`ledger_posting` 只增不改；借贷平衡、按 account_id 升序加锁、
@@ -60,6 +60,9 @@
 - **Gas 水位补充（第 6 周 Day 3-4）**：`GasWaterLevelJob` 每 5 分钟检查热钱包；低于阈值时从归集账户补 ETH，
   独立 `gas_refill_nonce` + `gas_refill_tx`（hash 与 `withdraw_record` 完全隔离，网络不确定时原样重发 raw_tx）；
   `GasRefillTracker` 按收据/确认数推进 SUCCESS/FAILED；提币与补充的发交易统一过 10 QPS 令牌桶
+- **归集（第 6 周 Day 5-6）**：扫描 USER 充值地址 ERC-20 余额，按“金额下限 / token 白名单 / 单地址币种数上限”
+  三条件生成 `sweep_batch` + `sweep_item`，用来源地址私钥逐笔 `transfer` 到归集目标；
+  独立 `sweep_nonce`；`SweepTracker` 追踪收据并回算批次 SUCCESS/PARTIAL/FAILED
 - **对外 API 安全（第 2 周打底，默认关闭）**：`/api/chain/**` 与 `/api/ledger/**` 可选挂 JWT（HS256）鉴权拦截器（无/过期 Token→401、scope 不足→403，健康检查放行）；
   `eth_getLogs` 类日志/区块查询入口可选挂 Guava 令牌桶限流（超速率→429）；HMAC 请求签名先出设计文档（详见 [5.14](#514-对外-api-安全jwt-鉴权--入口令牌桶第-2-周打底)）
 
@@ -228,12 +231,17 @@ web3-backend
     │       ├── GasRefillServiceImpl.java          # 水位补充：归集账户 → 热钱包（独立 nonce）
     │       ├── GasRefillTrackingServiceImpl.java  # 补充交易收据/确认数追踪
     │       ├── GasRefillNonceServiceImpl.java     # 补充账户独立 nonce 行锁分配
+    │       ├── SweepServiceImpl.java              # 归集扫描/dust 判定/逐笔 ERC-20 transfer
+    │       ├── SweepTrackingServiceImpl.java      # 归集明细收据追踪 + 批次状态回算
+    │       ├── SweepNonceServiceImpl.java         # 来源地址独立 nonce 行锁分配
     │       └── HistoryBackfillServiceImpl.java   # 逐页推进 + Redisson 互斥
     ├── scanner/AutoBackfillScanner.java      # 定时自动核对（游标→链高补拉，双触发 + 全局锁）
     ├── scanner/OutboxDispatchScheduler.java  # 定时触发 OutboxDispatcher（多实例靠 SKIP LOCKED）
     ├── scanner/WithdrawSettlementScanner.java # SUCCESS 提币结算（FROZEN 扣减 + 平台负债恢复）
     ├── scanner/GasWaterLevelJob.java          # 每 5 分钟水位检查 + 补充交易
     ├── scanner/GasRefillTracker.java          # 补充交易收据追踪（独立任务表）
+    ├── scanner/SweepJob.java                  # 定时归集扫描（默认 1 小时）
+    ├── scanner/SweepTracker.java              # 归集明细收据追踪 + 批次状态回算
     ├── scanner/RpcProviderProbeScheduler.java # 每 30s 探活 RPC 主节点
     ├── rpc/RpcProviderManager.java           # RPC 主备切换（实现 Web3jService，业务无感知）
     ├── reconcile/mapper/ReconcileQueryMapper.java # 对账取数（只读从库池）
@@ -244,6 +252,9 @@ web3-backend
     │   ├── DepositRecordMapper.java          # 充值记录 INSERT IGNORE + 幂等回读 + 通知状态更新
     │   ├── GasRefillTxMapper.java            # 补充任务表：INIT/BROADCAST/SUCCESS/FAILED
     │   ├── GasRefillNonceMapper.java         # 补充账户独立 nonce 行锁游标
+    │   ├── SweepBatchMapper.java             # 归集批次
+    │   ├── SweepItemMapper.java              # 归集明细（独立任务表）
+    │   ├── SweepNonceMapper.java             # 来源地址独立 nonce 行锁游标
     │   ├── ConsumerBizMapper.java            # INSERT IGNORE consumer_biz（消费幂等）
     │   └── OutboxMessageMapper.java          # 插入 / SKIP LOCKED 扫描 / SENT / 退避
     ├── model/
@@ -871,6 +882,13 @@ Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:TOKEN" } http://local
 | `web3.gas.refill.min-top-up-wei` | `WEB3_GAS_REFILL_MIN_TOP_UP_WEI` | 5000000000000000 | 最小补充额（0.005 ETH），低于则跳过 |
 | `web3.gas.refill.max-top-up-wei` | `WEB3_GAS_REFILL_MAX_TOP_UP_WEI` | 1000000000000000000 | 单次补充封顶（1 ETH） |
 | `web3.gas.refill.track-confirmations` | `WEB3_GAS_REFILL_TRACK_CONFIRMATIONS` | 12 | 补充交易成功确认数；0=收据出现即成功 |
+| `web3.sweep.enabled` | `WEB3_SWEEP_ENABLED` | false | 是否启用归集 |
+| `web3.sweep.to-address` | `WEB3_SWEEP_TO_ADDRESS` | 空 | 归集目标地址（平台热钱包/归集账户） |
+| `web3.sweep.min-amount` | `WEB3_SWEEP_MIN_AMOUNT` | 10 | 归集下限（展示精度） |
+| `web3.sweep.max-currencies-per-address` | `WEB3_SWEEP_MAX_CURRENCIES_PER_ADDRESS` | 3 | 单地址待归集币种数上限 |
+| `web3.sweep.max-addresses-per-run` | `WEB3_SWEEP_MAX_ADDRESSES_PER_RUN` | 100 | 单轮最多扫描的充值地址数 |
+| `web3.sweep.token-whitelist` | — | 空 | 归集 token 合约白名单；留空回退 `web3.deposit.token-symbols` |
+| `web3.sweep.track-confirmations` | `WEB3_SWEEP_TRACK_CONFIRMATIONS` | 12 | 归集成功确认数；0=收据出现即成功 |
 | `web3.backfill.enabled` | `WEB3_BACKFILL_ENABLED` | true | 是否加载历史补拉服务与 REST 端点（关闭后调补拉接口报“未启用”） |
 | `web3.backfill.chunk-size` | `WEB3_BACKFILL_CHUNK_SIZE` | 1000 | 补拉单页区块跨度；命中节点上限时由 `EventLogService` 自动缩跨度，无需手工调小 |
 | `web3.backfill.max-blocks-per-run` | `WEB3_BACKFILL_MAX_BLOCKS` | 0（没有单次上限） | 单次请求最多推进区块数，设正数可把大区间拆成多次调用（下次从游标自动续拉，响应 `limited=true`） |

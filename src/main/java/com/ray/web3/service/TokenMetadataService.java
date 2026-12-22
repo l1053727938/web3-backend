@@ -16,4 +16,12 @@ public interface TokenMetadataService {
      * @return 小数位数（ETH/WRAP 18、USDT/USDC 6 等）
      */
     int decimals(String contractAddress);
+
+    /**
+     * 获取代币符号：链上 {@code symbol()} 为主，失败时回退常见符号或合约短地址。
+     * 归集批次需要展示币种符号。
+     *
+     * @param contractAddress 代币合约地址（0x 开头，大小写不敏感）
+     */
+    String symbol(String contractAddress);
 }

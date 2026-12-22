@@ -81,9 +81,23 @@ public class HdAddressDeriver {
      * @return 0x 前缀的 40 位小写十六进制地址（与 deposit_wallet.address 存储口径一致）
      */
     public String address(long userId) {
-        int[] path = {PURPOSE, COIN_TYPE, ACCOUNT, CHANGE, index(userId)};
-        Credentials credentials = Credentials.create(Bip32ECKeyPair.deriveKeyPair(masterKey, path));
-        return credentials.getAddress();
+        return credentialsByIndex(index(userId)).getAddress();
+    }
+
+    /**
+     * 按 BIP44 派生序号重建凭证（归集签名用）。
+     * <p>
+     * ⚠ 返回值含私钥，只允许在内存中使用；禁止日志打印、禁止落库/透传网络。
+     *
+     * @param derivationIndex deposit_wallet.derivation_index
+     * @throws IllegalArgumentException 序号为负或超出 BIP32 非硬化范围
+     */
+    public Credentials credentialsByIndex(int derivationIndex) {
+        if (derivationIndex < 0) {
+            throw new IllegalArgumentException("派生序号不能为负: " + derivationIndex);
+        }
+        int[] path = {PURPOSE, COIN_TYPE, ACCOUNT, CHANGE, derivationIndex};
+        return Credentials.create(Bip32ECKeyPair.deriveKeyPair(masterKey, path));
     }
 
     /** 统一空白字符，避免配置里多空格导致 BIP39 校验失败 */

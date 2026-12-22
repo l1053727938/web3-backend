@@ -54,4 +54,21 @@ public interface DepositWalletMapper extends BaseMapper<DepositWallet> {
             """)
     List<DepositWallet> selectUserWalletsByAddresses(@Param("chainId") Long chainId,
                                                      @Param("addresses") Collection<String> addresses);
+
+    /**
+     * 归集扫描：启用的 USER 充值地址（必须带 HD 派生序号），按 id 限量。
+     * <p>
+     * 归集是低频批处理，单轮限量防一次扫描/签名过多地址。
+     */
+    @Select("""
+            SELECT * FROM deposit_wallet
+            WHERE chain_id = #{chainId}
+              AND status = 1
+              AND wallet_type = 'USER'
+              AND derivation_index IS NOT NULL
+            ORDER BY id
+            LIMIT #{limit}
+            """)
+    List<DepositWallet> selectUserWalletsForSweep(@Param("chainId") Long chainId,
+                                                  @Param("limit") int limit);
 }

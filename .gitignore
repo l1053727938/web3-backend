@@ -10,3 +10,6 @@ target/
 logs/
 .DS_Store
 */.workbuddy
+# Foundry 构建产物（本地 Anvil 部署测试）
+cache/
+out/

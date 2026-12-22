@@ -155,6 +155,64 @@ CREATE TABLE IF NOT EXISTS gas_refill_tx
     KEY idx_refill_status (status, updated_at)
 ) ENGINE = InnoDB COMMENT ='Gas 水位补充交易（独立 nonce / 独立追踪）';
 
+-- 归集账户 Nonce 游标（第 6 周 Day 5-6）
+-- 归集来源是每个用户充值地址，各自独立 nonce；与提币/补充 nonce 表完全隔离。
+CREATE TABLE IF NOT EXISTS sweep_nonce
+(
+    id         BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '主键',
+    chain_id   BIGINT      NOT NULL COMMENT '链ID',
+    address    VARCHAR(64) NOT NULL COMMENT '归集来源地址（小写）',
+    next_nonce BIGINT      NOT NULL COMMENT '下一个待分配的 Nonce',
+    updated_at DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    created_at DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_sweep_chain_address (chain_id, address)
+) ENGINE = InnoDB COMMENT ='归集来源地址的 Nonce 分配游标（与提币/补充隔离）';
+
+-- 归集批次（第 6 周 Day 5-6）
+CREATE TABLE IF NOT EXISTS sweep_batch
+(
+    id              BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '主键',
+    batch_no        VARCHAR(64)   NOT NULL COMMENT '归集批次号（SW 前缀）',
+    chain_id        BIGINT        NOT NULL COMMENT '链ID',
+    currency        VARCHAR(32)   NOT NULL COMMENT '币种符号（同一批次单币种）',
+    contract_address VARCHAR(64)  NOT NULL COMMENT '代币合约地址（小写）',
+    to_address      VARCHAR(64)   NOT NULL COMMENT '归集目标地址（平台热钱包/归集账户）',
+    total_amount    VARCHAR(78)   NOT NULL COMMENT '批次总金额（展示精度字符串）',
+    total_raw_amount VARCHAR(78)  NOT NULL COMMENT '批次总金额（最小单位整数字符串）',
+    item_count      INT           NOT NULL COMMENT '批次明细数',
+    status          VARCHAR(24)   NOT NULL DEFAULT 'INIT' COMMENT '状态：INIT=已建批次，SENT=已发送待确认，SUCCESS=全部成功，PARTIAL=部分失败，FAILED=全部失败',
+    error_message   VARCHAR(512)           DEFAULT NULL COMMENT '失败/部分失败原因',
+    updated_at      DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    created_at      DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_sweep_batch_no (batch_no),
+    KEY idx_sweep_batch_status (status, updated_at)
+) ENGINE = InnoDB COMMENT ='归集批次（逐笔归集，单批次单币种）';
+
+-- 归集明细（第 6 周 Day 5-6）
+CREATE TABLE IF NOT EXISTS sweep_item
+(
+    id               BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '主键',
+    batch_no         VARCHAR(64)   NOT NULL COMMENT '所属归集批次',
+    chain_id         BIGINT        NOT NULL COMMENT '链ID',
+    currency         VARCHAR(32)   NOT NULL COMMENT '币种符号',
+    contract_address VARCHAR(64)   NOT NULL COMMENT '代币合约地址（小写）',
+    from_address     VARCHAR(64)   NOT NULL COMMENT '归集来源（用户充值地址）',
+    to_address       VARCHAR(64)   NOT NULL COMMENT '归集目标',
+    amount           VARCHAR(78)   NOT NULL COMMENT '归集金额（展示精度字符串）',
+    raw_amount       VARCHAR(78)   NOT NULL COMMENT '归集金额（最小单位整数字符串）',
+    nonce            BIGINT                 DEFAULT NULL COMMENT '来源地址的独立 Nonce',
+    gas_price        VARCHAR(78)            DEFAULT NULL COMMENT 'gas 单价（wei）',
+    gas_limit        BIGINT                 DEFAULT NULL COMMENT 'gas 上限',
+    raw_tx           VARCHAR(4096)          DEFAULT NULL COMMENT '已签名裸交易；网络不确定时原样重发',
+    tx_hash          VARCHAR(80)            DEFAULT NULL COMMENT '链上交易哈希',
+    status           VARCHAR(24)   NOT NULL DEFAULT 'INIT' COMMENT '状态：INIT=待发送/结果不确定，BROADCAST=已广播待确认，SUCCESS/FAILED=终态',
+    error_message    VARCHAR(512)           DEFAULT NULL COMMENT '失败/拒绝原因',
+    updated_at       DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    created_at       DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_sweep_item_source_token (batch_no, from_address, contract_address),
+    KEY idx_sweep_item_status (status, updated_at)
+) ENGINE = InnoDB COMMENT ='归集明细（ERC-20 transfer，逐笔发送）';
+
 -- 提币记录表（第 3 周初步）：先落库后广播（INIT→BROADCAST），广播超时结果不确定时
 -- 依据本行记录的 nonce 上链查询判定，而非盲目重试（防双发）。金额列同充值侧口径用字符串：
 -- uint256 最多 78 位，MySQL DECIMAL 最大 65 位容不下
