@@ -20,7 +20,7 @@
 | W3 | U2-a outbox + Kafka | ✅ 100% | outbox_message + 投递器 + Redis/Kafka 通道 + consumer_biz 消费者 + 26 个相关单测/H2 回滚测试；Kafka 容器验证 healthy，应用端到端待本机 MySQL 凭据实跑 |
 | W4 | U2-b 重试 + 对账起头 | 🟡 95% | 已有 RetryPolicy + Outbox DLQ、FAILED/REPLACED 自动解冻、lag 指标、三方关联 SQL/差异查询、RPC 主备容灾、提币冻结→SUCCESS 结算（第5周补）；杀消费者演练已执行（5 笔全入账、重复 0），演练发现并修复懒开户快照/消费端丢消息两处缺陷；缺消费端 DLQ、投递器事务外发送、完整 ReconcileJob（第5周） |
 | W5 | U3 对账与差错处置 | 🟡 15% | 已有 decimals 快照与单号体系；`INIT` 三态规则已设计、代码未写 |
-| W6 | U3.5-a 水位 + 归集 | 🟡 90% | 已有水位/EIP-1559 查询、补充 Job + `gas_refill_tx`/独立 nonce、补充追踪、10 QPS 发送限流、`sweep_batch/item` + 独立 `sweep_nonce`、逐笔归集与追踪；本地 Anvil 已跑出补充记录与 10 地址归集 gas 实测；缺 Day7 自测、type-2 签名（第 7 周） |
+| W6 | U3.5-a 水位 + 归集 | ✅ 100% | 水位/EIP-1559、补充 Job + 独立 nonce、归集 `sweep_batch/item` + 独立 `sweep_nonce`、10 QPS 限流；本地 Anvil 补充与 10 地址归集实测完成；Day 7 自测完成 |
 | W7 | U3.5-b 手续费 + M1 | ⬜ 5% | `GasRepriceUtils` 三段结构可复用；`fee`/分录/type-2 全缺 |
 | W8 | U4-a 委托语义 + 状态机 | ⬜ 0% | 无订单域；提币状态机可作设计参照 |
 | W9 | U4-b 竞态 + 幂等 + 订单簿 | ⬜ 5% | 条件更新习惯已有；差额退回/幂等/订单簿全缺 |
@@ -378,13 +378,13 @@
 
 ---
 
-## 【第 6 周：资产网关纵深（一）Gas 水位与归集】  🟡
+## 【第 6 周：资产网关纵深（一）Gas 水位与归集】  ✅
 
 核心目标：热钱包 gas 低于阈值能自动补充并追踪到终态；归集批次表落地，有"逐笔 vs 攒批"的 gas 实测对比。
 
-> **状态：🟡 部分完成 · 约 90%（2026-12-21）**
-> **已有**：Gas 水位/EIP-1559 计算与查询、补充 Job + `gas_refill_tx`/独立 nonce、补充追踪、10 QPS 发送限流、归集 `sweep_batch/sweep_item` + 独立 `sweep_nonce`、逐笔 ERC-20 归集与追踪；本地 Anvil 已跑出真实补充记录与 10 地址归集 gas 实测（见 [Day1-2](第六阶段/Day1-2EIP1559与Gas水位.md)、[Day3-4](第六阶段/Day3-4Gas水位Job与补充交易.md)、[Day5-6](第六阶段/Day5-6归集与实测.md)）
-> **缺**：Day 7 自测/提交、type-2 签名改造（第 7 周）
+> **状态：✅ 完成 · 100%（2026-12-23）**
+> **已有**：Gas 水位/EIP-1559 计算与查询、补充 Job + `gas_refill_tx`/独立 nonce、补充追踪、10 QPS 发送限流、归集 `sweep_batch/sweep_item` + 独立 `sweep_nonce`、逐笔 ERC-20 归集与追踪；本地 Anvil 已跑出真实补充记录与 10 地址归集 gas 实测；Day 7 三题自测完成（见 [Day1-2](第六阶段/Day1-2EIP1559与Gas水位.md)、[Day3-4](第六阶段/Day3-4Gas水位Job与补充交易.md)、[Day5-6](第六阶段/Day5-6归集与实测.md)、[Day7](第六阶段/Day7自测与提交.md)）
+> **下一步**：type-2 签名改造与 `fee`/`gas_cost` 分离属第 7 周
 
 - ✅ **Day 1-2（3h）：EIP-1559 + 现有代码盘点**
   - `baseFee` 被销毁、`priorityFee` 给验证者、`maxFee = 2*baseFee + priorityFee` 是常用估算；**`maxFee < baseFee` 直接进不了块**。
@@ -410,8 +410,9 @@
   - 输出：归集表 + 逐笔归集跑通 + 一张对比表。
   - 📄 已交付：[file/第六阶段/Day5-6归集与实测.md](第六阶段/Day5-6归集与实测.md)（实测 10 地址 × 100 SWT，批次 SUCCESS；总 gas 321,960 / 平均 32,196；攒批需 disperse 合约，未实现）
 
-- **Day 7（2h）：自测 + 提交**
+- ✅ **Day 7（2h）：自测 + 提交**
   - 水位阈值为何按笔数不按绝对值？补充交易抢用提币 nonce 会怎样？归集 gas 能否转嫁用户？
+  - 📄 已交付：[file/第六阶段/Day7自测与提交.md](第六阶段/Day7自测与提交.md)（三题详解 + 第 6 周交付核对）
 
 > **阶段产出**：`GasWaterLevelJob` + `gas_refill_tx` 独立 nonce 链路 + `sweep_batch/item` + gas 对比表。
 > **验收**：把余额调到阈值下能自动补充并追踪到 SUCCESS；查库确认补充 hash 与提币记录完全隔离。
