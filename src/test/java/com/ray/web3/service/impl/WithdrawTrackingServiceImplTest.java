@@ -117,6 +117,40 @@ class WithdrawTrackingServiceImplTest {
         verify(withdrawRecordMapper, never()).markReverted(anyString(), anyString());
     }
 
+    /** 第 7 周 Day 1-2：成功终态按收据 gasUsed × effectiveGasPrice 回填 gas_cost（与手续费分列） */
+    @Test
+    void succeededWithReceipt_recordsGasCostFromEffectiveGasPrice() throws Exception {
+        stubConfirmations(12);
+        TransactionReceipt receipt = receipt("0x1", 100, null);
+        receipt.setGasUsed("0x7530");                    // 30,000 gas
+        receipt.setEffectiveGasPrice("0x4a817c800");     // 20 gwei
+        stubReceipt(receipt);
+        stubLatestBlock(112);
+        when(withdrawRecordMapper.markSuccess(WITHDRAW_NO)).thenReturn(1);
+
+        assertThat(service.trackPendingBroadcasts()).isEqualTo(1);
+        // 30,000 × 20 gwei = 0.0006 ETH
+        verify(withdrawRecordMapper).updateGasCost(eq(WITHDRAW_NO),
+                argThat(cost -> cost != null && cost.compareTo(new java.math.BigDecimal("0.0006")) == 0));
+    }
+
+    /** Revert 同样消耗链上 gas：拿到收据并落 FAILED 后也要回填 gas_cost */
+    @Test
+    void revertedWithReceipt_recordsGasCost() throws Exception {
+        stubConfirmations(1);
+        TransactionReceipt receipt = receipt("0x0", 100, "boom");
+        receipt.setGasUsed("0x5208");                    // 21,000 gas
+        receipt.setEffectiveGasPrice("0x4a817c800");     // 20 gwei
+        stubReceipt(receipt);
+        stubLatestBlock(100);
+        when(withdrawRecordMapper.markReverted(eq(WITHDRAW_NO), anyString())).thenReturn(1);
+
+        assertThat(service.trackPendingBroadcasts()).isEqualTo(1);
+        // 21,000 × 20 gwei = 0.00042 ETH
+        verify(withdrawRecordMapper).updateGasCost(eq(WITHDRAW_NO),
+                argThat(cost -> cost != null && cost.compareTo(new java.math.BigDecimal("0.00042")) == 0));
+    }
+
     /** 重组把链高顶回去（minedBlock &gt; latest）：确认数为负一律判不足，不能落任何终态 */
     @Test
     void blockHeightRolledBackByReorg_keepsBroadcast() throws Exception {

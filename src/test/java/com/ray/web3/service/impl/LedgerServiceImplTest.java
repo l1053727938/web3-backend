@@ -386,6 +386,105 @@ class LedgerServiceImplTest {
         verify(accountMapper).updateBalance(eq(900101L), amount("30"), amount("0"), eq(0L));
     }
 
+    @Test
+    void 提币手续费扣减_用户可用减少_平台手续费收入增加() {
+        when(accountMapper.selectByIdForUpdate(11L)).thenReturn(account(11L, "100", "0", 4L));
+        when(accountMapper.selectByIdForUpdate(900102L)).thenReturn(account(900102L, "0", "0", 0L));
+        when(ledgerEntryMapper.insert(any(LedgerEntry.class))).thenAnswer(invocation -> {
+            invocation.getArgument(0, LedgerEntry.class).setId(41L);
+            return 1;
+        });
+        when(ledgerPostingMapper.insertBatch(anyList())).thenReturn(2);
+        when(accountMapper.updateBalance(any(), any(), any(), any())).thenReturn(1);
+
+        LedgerEntry entry = service.chargeWithdrawFee("WD5", 11L, 900102L, new BigDecimal("1"), USDT);
+
+        assertThat(entry.getBizType()).isEqualTo(LedgerConsts.BizType.FEE);
+        assertThat(entry.getBizNo()).isEqualTo("WD5");
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<LedgerPosting>> rowsCaptor = ArgumentCaptor.forClass(List.class);
+        verify(ledgerPostingMapper).insertBatch(rowsCaptor.capture());
+        List<LedgerPosting> rows = rowsCaptor.getValue();
+        assertThat(rows).hasSize(2);
+        assertThat(rows.get(0).getAccountId()).isEqualTo(11L);
+        assertThat(rows.get(0).getDirection()).isEqualTo("DEBIT");
+        assertThat(rows.get(0).getBalanceType()).isEqualTo("AVAILABLE");
+        assertThat(rows.get(0).getAmount()).isEqualByComparingTo("1");
+        assertThat(rows.get(0).getBalanceAfter()).isEqualByComparingTo("99");
+        assertThat(rows.get(1).getAccountId()).isEqualTo(900102L);
+        assertThat(rows.get(1).getDirection()).isEqualTo("CREDIT");
+        assertThat(rows.get(1).getBalanceType()).isEqualTo("AVAILABLE");
+        assertThat(rows.get(1).getAmount()).isEqualByComparingTo("1");
+        assertThat(rows.get(1).getBalanceAfter()).isEqualByComparingTo("1");
+
+        verify(accountMapper).updateBalance(eq(11L), amount("99"), amount("0"), eq(4L));
+        verify(accountMapper).updateBalance(eq(900102L), amount("1"), amount("0"), eq(0L));
+    }
+
+    @Test
+    void 提币手续费非正数应拒绝且不落库() {
+        assertThatThrownBy(() -> service.chargeWithdrawFee("WD6", 11L, 900102L, BigDecimal.ZERO, USDT))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("手续费必须为正数");
+        assertThatThrownBy(() -> service.chargeWithdrawFee("WD6", 11L, 900102L, null, USDT))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("手续费必须为正数");
+        verifyNoInteractions(accountMapper, ledgerEntryMapper, ledgerPostingMapper);
+    }
+
+    @Test
+    void 提币失败冲正手续费_方向对调_不再扣用户可用() {
+        LedgerEntry feeEntry = new LedgerEntry();
+        feeEntry.setId(50L);
+        feeEntry.setEntryNo("LE50");
+        feeEntry.setBizType(LedgerConsts.BizType.FEE);
+        feeEntry.setBizNo("WD7");
+
+        when(ledgerEntryMapper.selectByBiz(LedgerConsts.BizType.FEE, "WD7")).thenReturn(feeEntry);
+        when(ledgerPostingMapper.selectByEntryId(50L)).thenReturn(List.of(
+                postingRow(11L, "DEBIT", "1", "AVAILABLE"),
+                postingRow(900102L, "CREDIT", "1", "AVAILABLE")));
+        when(accountMapper.selectByIdForUpdate(11L)).thenReturn(account(11L, "99", "0", 5L));
+        when(accountMapper.selectByIdForUpdate(900102L)).thenReturn(account(900102L, "1", "0", 2L));
+        when(ledgerEntryMapper.insert(any(LedgerEntry.class))).thenAnswer(invocation -> {
+            invocation.getArgument(0, LedgerEntry.class).setId(51L);
+            return 1;
+        });
+        when(ledgerPostingMapper.insertBatch(anyList())).thenReturn(2);
+        when(accountMapper.updateBalance(any(), any(), any(), any())).thenReturn(1);
+
+        LedgerEntry reversal = service.refundWithdrawFee("WD7");
+
+        assertThat(reversal.getBizType()).isEqualTo(LedgerConsts.BizType.REVERSE);
+        assertThat(reversal.getBizNo()).isEqualTo("REV:LE50");
+        assertThat(reversal.getReverseOf()).isEqualTo(50L);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<LedgerPosting>> rowsCaptor = ArgumentCaptor.forClass(List.class);
+        verify(ledgerPostingMapper).insertBatch(rowsCaptor.capture());
+        List<LedgerPosting> rows = rowsCaptor.getValue();
+        assertThat(rows.get(0).getAccountId()).isEqualTo(11L);
+        assertThat(rows.get(0).getDirection()).isEqualTo("CREDIT");
+        assertThat(rows.get(0).getBalanceType()).isEqualTo("AVAILABLE");
+        assertThat(rows.get(0).getBalanceAfter()).isEqualByComparingTo("100");
+        assertThat(rows.get(1).getAccountId()).isEqualTo(900102L);
+        assertThat(rows.get(1).getDirection()).isEqualTo("DEBIT");
+        assertThat(rows.get(1).getBalanceType()).isEqualTo("AVAILABLE");
+        assertThat(rows.get(1).getBalanceAfter()).isEqualByComparingTo("0");
+
+        verify(accountMapper).updateBalance(eq(11L), amount("100"), amount("0"), eq(5L));
+        verify(accountMapper).updateBalance(eq(900102L), amount("0"), amount("0"), eq(2L));
+    }
+
+    @Test
+    void 无手续费分录时冲正返回null且不落库() {
+        when(ledgerEntryMapper.selectByBiz(LedgerConsts.BizType.FEE, "WD8")).thenReturn(null);
+
+        assertThat(service.refundWithdrawFee("WD8")).isNull();
+
+        verify(ledgerEntryMapper, never()).insert(any(LedgerEntry.class));
+        verifyNoInteractions(accountMapper);
+    }
+
     private static LedgerPosting postingRow(long accountId, String direction,
                                             String amount, String balanceType) {
         LedgerPosting row = new LedgerPosting();

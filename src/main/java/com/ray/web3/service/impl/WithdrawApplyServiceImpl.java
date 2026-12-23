@@ -2,6 +2,7 @@ package com.ray.web3.service.impl;
 
 import com.ray.web3.config.DepositConsumerProperties;
 import com.ray.web3.config.DepositProperties;
+import com.ray.web3.config.WithdrawProperties;
 import com.ray.web3.consts.LedgerConsts;
 import com.ray.web3.consts.PatternConsts;
 import com.ray.web3.exception.LedgerPostingException;
@@ -49,37 +50,62 @@ public class WithdrawApplyServiceImpl implements WithdrawApplyService {
     private final TokenMetadataService tokenMetadataService;
     private final DepositProperties depositProperties;
     private final DepositConsumerProperties consumerProperties;
+    private final WithdrawProperties withdrawProperties;
 
     @Override
     public WithdrawRecord apply(long userId, String tokenContract, String recipient,
                                 BigInteger rawValue, String currency) {
+        return apply(userId, tokenContract, recipient, rawValue, BigInteger.ZERO, currency);
+    }
+
+    @Override
+    public WithdrawRecord apply(long userId, String tokenContract, String recipient,
+                                BigInteger rawValue, BigInteger feeRaw, String currency) {
         if (userId <= 0) {
             throw new IllegalArgumentException("userId 必须为正数");
         }
         if (rawValue == null || rawValue.signum() <= 0) {
             throw new IllegalArgumentException("提币金额必须为正整数（最小单位）");
         }
+        BigInteger normalizedFeeRaw = feeRaw == null ? BigInteger.ZERO : feeRaw;
+        if (normalizedFeeRaw.signum() < 0) {
+            throw new IllegalArgumentException("提币手续费不能为负数: " + normalizedFeeRaw);
+        }
+        if (normalizedFeeRaw.compareTo(rawValue) >= 0) {
+            throw new IllegalArgumentException("提币手续费必须小于申请总额: rawValue=" + rawValue
+                    + ", feeRaw=" + normalizedFeeRaw);
+        }
+        BigInteger netRaw = rawValue.subtract(normalizedFeeRaw);
+
         String contract = normalizeContract(tokenContract);
         String normalizedCurrency = normalizeCurrency(currency);
         requireCurrencyMatchesContract(contract, normalizedCurrency);
         requirePlatformAccountSupports(normalizedCurrency);
+        if (normalizedFeeRaw.signum() > 0) {
+            requireFeeAccountSupports(normalizedCurrency);
+        }
 
         int decimals = tokenMetadataService.decimals(contract);
         if (decimals < 0 || decimals > 18) {
             throw new IllegalArgumentException("代币精度不支持提币: contract=" + contract
                     + ", decimals=" + decimals);
         }
-        BigDecimal amount = MoneyUtils.toDisplay(rawValue, decimals);
-        if (amount.signum() <= 0) {
-            throw new IllegalArgumentException("提币金额换算后必须大于 0: raw=" + rawValue
-                    + ", decimals=" + decimals);
+        BigDecimal grossAmount = MoneyUtils.toDisplay(rawValue, decimals);
+        BigDecimal feeAmount = normalizedFeeRaw.signum() == 0
+                ? BigDecimal.ZERO
+                : MoneyUtils.toDisplay(normalizedFeeRaw, decimals);
+        BigDecimal netAmount = MoneyUtils.toDisplay(netRaw, decimals);
+        if (grossAmount.signum() <= 0 || netAmount.signum() <= 0) {
+            throw new IllegalArgumentException("提币金额/扣费后净额换算后必须大于 0: raw=" + rawValue
+                    + ", feeRaw=" + normalizedFeeRaw + ", decimals=" + decimals);
         }
 
         long accountId = resolveAccountId(userId, normalizedCurrency);
-        WithdrawRecord record = withdrawService.prepareWithdraw(contract, recipient, rawValue);
+        // 链上只转净额，手续费单独落 fee 列并由账本 FEE 分录入平台手续费账户
+        WithdrawRecord record = withdrawService.prepareWithdraw(contract, recipient, netRaw, feeAmount);
 
         try {
-            ledgerService.freeze(record.getWithdrawNo(), accountId, amount, normalizedCurrency);
+            ledgerService.freeze(record.getWithdrawNo(), accountId, netAmount, normalizedCurrency);
         } catch (RuntimeException freezeError) {
             // 冻结失败 = 用户余额不足或账本不可用：标记 FAILED、回拨 Nonce，绝不广播
             try {
@@ -94,8 +120,35 @@ public class WithdrawApplyServiceImpl implements WithdrawApplyService {
             throw new IllegalStateException("提币冻结失败，未广播: " + freezeError.getMessage(), freezeError);
         }
 
-        log.info("[withdraw-apply] 冻结成功，开始广播 withdrawNo={} userId={} accountId={} amount={} {}",
-                record.getWithdrawNo(), userId, accountId, amount.toPlainString(), normalizedCurrency);
+        if (normalizedFeeRaw.signum() > 0) {
+            long platformFeeAccountId = withdrawProperties.getPlatformFeeAccountId();
+            try {
+                ledgerService.chargeWithdrawFee(record.getWithdrawNo(), accountId,
+                        platformFeeAccountId, feeAmount, normalizedCurrency);
+            } catch (RuntimeException feeError) {
+                // 手续费扣减失败：先释放刚冻结的净额，再放弃记录；若释放也失败，记录已是 FAILED，
+                // 退款扫描器会按 (UNFREEZE, withdrawNo_REFUND) 幂等重试，不会卡死也不会重复退
+                try {
+                    ledgerService.refundWithdrawFreeze(record.getWithdrawNo());
+                } catch (RuntimeException refundError) {
+                    feeError.addSuppressed(refundError);
+                }
+                try {
+                    withdrawService.abortPrepared(record, "账本手续费扣减失败: " + feeError.getMessage());
+                } catch (RuntimeException abortError) {
+                    feeError.addSuppressed(abortError);
+                }
+                if (feeError instanceof LedgerPostingException) {
+                    throw feeError;
+                }
+                throw new IllegalStateException("提币手续费扣减失败，未广播: " + feeError.getMessage(), feeError);
+            }
+        }
+
+        log.info("[withdraw-apply] 冻结{}成功，开始广播 withdrawNo={} userId={} accountId={} gross={} fee={} net={} {}",
+                normalizedFeeRaw.signum() > 0 ? "并扣手续费" : "",
+                record.getWithdrawNo(), userId, accountId, grossAmount.toPlainString(),
+                feeAmount.toPlainString(), netAmount.toPlainString(), normalizedCurrency);
         return withdrawService.broadcastPrepared(record);
     }
 
@@ -140,6 +193,28 @@ public class WithdrawApplyServiceImpl implements WithdrawApplyService {
             throw new IllegalStateException("平台负债账户币种不匹配，暂不支持该币种提币: platformId="
                     + platformAccountId + ", platformCurrency="
                     + (platform == null ? "NONE" : platform.getCurrency())
+                    + ", request=" + currency);
+        }
+    }
+
+    /**
+     * 手续费扣减前校验平台手续费账户：必须是 PLATFORM 账户且币种一致。
+     * 否则会在冻结净额之后才发现 FEE 分录记不进，徒增一次补偿；提前拦掉。
+     */
+    private void requireFeeAccountSupports(String currency) {
+        long feeAccountId = withdrawProperties.getPlatformFeeAccountId();
+        if (feeAccountId <= 0) {
+            throw new IllegalStateException("未配置 web3.withdraw.platform-fee-account-id");
+        }
+        Account feeAccount = accountMapper.selectById(feeAccountId);
+        if (feeAccount == null
+                || !currency.equalsIgnoreCase(feeAccount.getCurrency())
+                || !LedgerConsts.AccountType.PLATFORM.equalsIgnoreCase(feeAccount.getAccountType())) {
+            throw new IllegalStateException("平台手续费账户不可用（须为同币种 PLATFORM 账户）: feeAccountId="
+                    + feeAccountId + ", currency="
+                    + (feeAccount == null ? "NONE" : feeAccount.getCurrency())
+                    + ", accountType="
+                    + (feeAccount == null ? "NONE" : feeAccount.getAccountType())
                     + ", request=" + currency);
         }
     }

@@ -82,6 +82,31 @@ public interface LedgerService {
     LedgerEntry settleWithdraw(String withdrawNo, long platformLiabilityAccountId);
 
     /**
+     * 提币手续费扣减（第 7 周 Day 1-2）：用户 {@code AVAILABLE} 扣减，平台手续费账户
+     * {@code AVAILABLE} 增加。手续费是平台内部权益转移，不发生链上交易，与提币本金
+     * （{@code FREEZE}/{@code WITHDRAW}）分开记。
+     * <p>
+     * 幂等：分录组 {@code (FEE, withdrawNo)}，重复调用返回首次分录组。
+     *
+     * @throws IllegalArgumentException fee 为空或非正数
+     */
+    LedgerEntry chargeWithdrawFee(String withdrawNo,
+                                  long userAccountId,
+                                  long platformFeeAccountId,
+                                  BigDecimal fee,
+                                  String currency);
+
+    /**
+     * 提币失败/撤销时冲正手续费：查 {@code (FEE, withdrawNo)}，存在则写一组方向相反的冲正分录
+     * （{@code USER.available ↑ / PLATFORM_FEE ↓}），与解冻净额一起把用户申请总额退回。
+     * <p>
+     * 幂等：冲正组单号为 {@code REV:<原 entry_no>}，重复调用返回首次冲正组。
+     *
+     * @return 冲正分录；该提币没有手续费分录（老数据或零手续费）时返回 null
+     */
+    LedgerEntry refundWithdrawFee(String withdrawNo);
+
+    /**
      * ③ 成交清算：本金与手续费分成两组分录，但在同一个事务里提交。
      * <p>
      * 本金：Taker frozen ↓ / Maker available ↑；手续费：付款方 available ↓ / 平台手续费账户 ↑。

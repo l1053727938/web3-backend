@@ -6,6 +6,7 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -173,6 +174,19 @@ public interface WithdrawRecordMapper extends BaseMapper<WithdrawRecord> {
               AND settle_status = 'NONE'
             """)
     int markSettled(@Param("withdrawNo") String withdrawNo);
+
+    /**
+     * 回填链上真实 gas 成本（第 7 周 Day 1-2）：{@code gasUsed × effectiveGasPrice} 换算成 ETH 展示精度。
+     * <p>
+     * 只在记录已是 SUCCESS 或链上 Revert 确认的 FAILED 后由追踪侧调用；与手续费 {@code fee} 分列，
+     * 一个是平台真实支出，一个是平台向用户收的收入（Revert 同样消耗 gas，只要拿到收据就应记账）。
+     */
+    @Update("""
+            UPDATE withdraw_record
+            SET gas_cost = #{gasCost}
+            WHERE withdraw_no = #{withdrawNo} AND status IN ('SUCCESS', 'FAILED')
+            """)
+    int updateGasCost(@Param("withdrawNo") String withdrawNo, @Param("gasCost") BigDecimal gasCost);
 
     /**
      * 追踪心跳：本轮未得出终态的 BROADCAST 记录回写 {@code updated_at} 使其排到队尾。

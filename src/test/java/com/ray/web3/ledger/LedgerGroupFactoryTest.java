@@ -138,6 +138,36 @@ class LedgerGroupFactoryTest {
     }
 
     @Test
+    void 提币手续费_用户可用扣减_平台手续费增加_与本金分录不同bizType() {
+        LedgerGroup fee = LedgerGroupFactory.withdrawFee(
+                "WD-3", 11L, 900102L, new BigDecimal("1"), USDT);
+        LedgerGroup principal = LedgerGroupFactory.withdrawSettle(
+                "WD-3", 11L, 900101L, new BigDecimal("99"), USDT);
+
+        // 同一 withdrawNo，手续费 bizType=FEE、本金 bizType=WITHDRAW：各自幂等、绝不撞 uk_biz
+        assertThat(fee.bizType()).isEqualTo(LedgerConsts.BizType.FEE);
+        assertThat(principal.bizType()).isEqualTo(LedgerConsts.BizType.WITHDRAW);
+        assertThat(fee.bizNo()).isEqualTo("WD-3");
+        assertThat(fee.bizNo()).isEqualTo(principal.bizNo());
+        assertThat(fee.postings()).hasSize(2);
+
+        Posting userLeg = fee.postings().get(0);
+        assertThat(userLeg.accountId()).isEqualTo(11L);
+        assertThat(userLeg.direction()).isEqualTo(Direction.DEBIT);
+        assertThat(userLeg.balanceType()).isEqualTo(BalanceType.AVAILABLE);
+        assertThat(userLeg.amount()).isEqualByComparingTo("1");
+
+        Posting platformFeeLeg = fee.postings().get(1);
+        assertThat(platformFeeLeg.accountId()).isEqualTo(900102L);
+        assertThat(platformFeeLeg.direction()).isEqualTo(Direction.CREDIT);
+        assertThat(platformFeeLeg.balanceType()).isEqualTo(BalanceType.AVAILABLE);
+        assertThat(platformFeeLeg.amount()).isEqualByComparingTo("1");
+
+        assertBalanced(fee);
+        assertBalanced(principal);
+    }
+
+    @Test
     void 冲正_方向全部对调_reverseOf指向原分录() {
         LedgerEntry original = new LedgerEntry();
         original.setId(7L);

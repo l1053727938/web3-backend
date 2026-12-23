@@ -34,7 +34,7 @@
 - **统一响应与异常处理**：`ApiResponse` 封装 + `GlobalExceptionHandler`（RPC 类异常统一转 `502`）
 - **API 文档**：SpringDoc OpenAPI 3.1（`/swagger-ui.html`、`/v3/api-docs`）
 - **可观测性**：Actuator + Micrometer Prometheus
-- **离线单元测试**：238 个 JUnit 5（含 Mockito/H2）用例（不依赖真实节点/DB/Redis，覆盖充值路由、Outbox 投递/消费幂等、账本分录、RPC 主备切换、对账数据源隔离、提币冻结/结算/解冻、Gas 水位/EIP-1559/补充交易/归集、参数校验与第 2 周 JWT/限流行为），`mvn test` 全绿
+- **离线单元测试**：255 个 JUnit 5（含 Mockito/H2）用例（不依赖真实节点/DB/Redis，覆盖充值路由、Outbox 投递/消费幂等、账本分录、RPC 主备切换、对账数据源隔离、提币冻结/结算/解冻、Gas 水位/EIP-1559/补充交易/归集、提币三件事分离与手续费分录/gas_cost、参数校验与第 2 周 JWT/限流行为），`mvn test` 全绿
 - **充值业务路由与落库（模块四）**：实时/补拉解出的 Transfer 事件按 `to` 地址比对平台热钱包与用户充值地址（配置中心 + `deposit_wallet` 表），
   命中则以 `(chain_id, txHash, logIndex)` 唯一键幂等写入 `deposit_record`（状态**待确认**），并在同一事务写 `outbox_message`（详见 [5.10](#510-充值业务路由与落库模块四)、[5.16](#516-outbox-消息投递与-kafka-消费者第-3-周)）
 - **复式账本（第 2 周）**：`account` 余额物化 + `ledger_entry`/`ledger_posting` 只增不改；借贷平衡、按 account_id 升序加锁、
@@ -54,6 +54,11 @@
 - **提币冻结链路（第 5 周补）**：`POST /api/chain/withdraw/erc20/apply` 按“落 INIT → 账本冻结 → 广播”执行；
   SUCCESS 由 `WithdrawSettlementScanner` 记 `WITHDRAW` 分录（用户 frozen ↓ / 平台负债 ↑），
   FAILED/REPLACED 由 `WithdrawRefundScanner` 解冻；不确定的 INIT/BROADCAST 保持冻结，不自动动钱
+- **三件事分离与手续费分录（第 7 周 Day 1-2）**：`withdraw_record` 新增 `fee`（平台手续费收入）与
+  `gas_cost`（链上真实 gas 支出 ETH）两列，迁移 `sql/migration/20261223_withdraw_fee_gas_cost.sql` 可回滚；
+  申请接口支持可选 `feeRaw`：申请总额 `rawValue` → 链上净额 `rawValue - feeRaw` → 冻结净额 →
+  单独记 `FEE` 分录（用户 available ↓ / 平台手续费账户 ↑，与本金 `WITHDRAW` 分录分开）→ 广播；
+  失败/REPLACED 同时解冻净额并冲正手续费；收据确认后按 `gasUsed × effectiveGasPrice` 回填 `gas_cost`
 - **Gas 水位与 EIP-1559（第 6 周 Day 1-2）**：`GET /api/chain/gas/water-level` 按
   `N × 平均 gas × gasPrice` 计算热钱包目标水位与缺口；`GET /api/chain/gas/eip1559` 返回
   `baseFee + priorityFee` 与 `maxFee = 2×baseFee + priorityFee`；计算器为纯函数并有单测
@@ -225,7 +230,7 @@ web3-backend
     │       ├── RedisOutboxPublisher.java         # transport=redis（默认）
     │       ├── KafkaOutboxPublisher.java         # transport=kafka
     │       ├── DepositCreditService.java         # consumer_biz 幂等 + 账户解析 + 调账本
-    │       ├── WithdrawApplyServiceImpl.java     # 提币申请：落 INIT → 账本冻结 → 广播
+    │       ├── WithdrawApplyServiceImpl.java     # 提币申请：落 INIT → 冻结净额 → 扣手续费 → 广播
     │       ├── WithdrawSettlementServiceImpl.java # SUCCESS 结算：FROZEN ↓ / 平台负债 ↑
     │       ├── GasInsightServiceImpl.java         # 热钱包水位 / EIP-1559 费用查询
     │       ├── GasRefillServiceImpl.java          # 水位补充：归集账户 → 热钱包（独立 nonce）
@@ -276,6 +281,7 @@ web3-backend
     │   ├── GasWaterLevelCalculator.java      # 水位阈值 = N × 平均 gas × gasPrice（纯函数）
     │   ├── Eip1559FeeCalculator.java         # maxFee = 2×baseFee + priorityFee + 发送前校验
     │   ├── TransactionSendLimiter.java       # 全局 10 QPS 发交易令牌桶（提币/补充/归集共用）
+    │   ├── GasCostUtils.java                 # 链上真实 gas 成本 gasUsed×effectiveGasPrice → ETH
     │   ├── ProxyTunnel.java                  # HTTP CONNECT 隧道 + TLS 升级（wss 代理穿透）
     │   ├── JwtTokenProvider.java             # JWT 签发/校验（HS256）+ scope 与路径→权限映射
     │   ├── ClientIdentityResolver.java       # 限流分 key 身份解析：JWT sub → X-Forwarded-For → 对端地址
@@ -870,6 +876,7 @@ Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:TOKEN" } http://local
 | `web3.infura.failover.backup-urls` | `WEB3_RPC_FAILOVER_BACKUP_URLS` | 空 | 逗号分隔的备用 RPC 地址；空项自动跳过 |
 | `web3.infura.failover.failure-threshold` | `WEB3_RPC_FAILOVER_THRESHOLD` | 1 | 连续失败达到该次数后记录永久切换；当前请求始终会尝试备用 |
 | `web3.infura.failover.probe-interval-ms` | `WEB3_RPC_FAILOVER_PROBE_INTERVAL_MS` | 30000 | 主节点半开探活间隔（ms） |
+| `web3.withdraw.platform-fee-account-id` | `WEB3_WITHDRAW_PLATFORM_FEE_ACCOUNT_ID` | 0（yml 本地为 900102） | 平台手续费收入账户 ID（同币种 PLATFORM 账户；仅带手续费提币使用，生产必须覆盖） |
 | `web3.withdraw.settle-scan-interval-ms` | `WEB3_WITHDRAW_SETTLE_INTERVAL_MS` | 60000 | SUCCESS 提币结算扫描间隔（ms） |
 | `web3.withdraw.settle-batch-size` | `WEB3_WITHDRAW_SETTLE_BATCH_SIZE` | 100 | 单轮最多结算的 SUCCESS 提币数 |
 | `spring.task.scheduling.pool.size` | `SPRING_TASK_SCHEDULING_POOL_SIZE` | 8 | 多个 `@Scheduled` 扫描器共享的线程数（防提币 RPC 拖住 Outbox/对账） |

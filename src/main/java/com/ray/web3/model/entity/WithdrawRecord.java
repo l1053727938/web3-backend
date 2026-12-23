@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.LocalDateTime;
 
@@ -38,8 +39,14 @@ public class WithdrawRecord {
     /** 提币目标地址 */
     private String toAddress;
 
-    /** 提币金额（最小单位整数字符串，容纳 uint256 全量） */
+    /** 链上实际转出净额（最小单位整数字符串，容纳 uint256 全量）；申请总额 = rawValue 对应的展示额 + fee */
     private String rawValue;
+
+    /** 用户提币手续费（代币展示精度，平台收入）；链下记 (FEE, withdrawNo) 分录，老数据为 0 */
+    private BigDecimal fee;
+
+    /** 链上真实 gas 消耗（ETH 展示精度，平台支出）；终态确认后按 gasUsed × effectiveGasPrice 回填，老数据为 0 */
+    private BigDecimal gasCost;
 
     /** 本笔交易占用的 Nonce */
     private BigInteger nonce;

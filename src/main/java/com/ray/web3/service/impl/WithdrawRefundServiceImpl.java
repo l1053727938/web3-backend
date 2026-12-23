@@ -46,13 +46,17 @@ public class WithdrawRefundServiceImpl implements WithdrawRefundService {
         for (WithdrawRecord record : batch) {
             try {
                 LedgerEntry entry = ledgerService.refundWithdrawFreeze(record.getWithdrawNo());
+                // 第 7 周 Day 1-2：手续费也要退——先解冻净额再冲正 FEE 分录，两步都幂等；
+                // 任一步失败都保持 refund_status=NONE 下轮重试，不会重复退也不会漏退
+                LedgerEntry feeEntry = ledgerService.refundWithdrawFee(record.getWithdrawNo());
                 withdrawRecordMapper.markRefunded(record.getWithdrawNo());
                 refunded++;
-                log.info("[withdraw-refund] 解冻补偿完成 withdrawNo={} ledgerEntry={}",
+                log.info("[withdraw-refund] 解冻补偿完成 withdrawNo={} ledgerEntry={} feeReversal={}",
                         record.getWithdrawNo(),
-                        entry == null ? "NONE(无冻结分录)" : entry.getEntryNo());
+                        entry == null ? "NONE(无冻结分录)" : entry.getEntryNo(),
+                        feeEntry == null ? "NONE(无手续费分录)" : feeEntry.getEntryNo());
             } catch (Exception e) {
-                // 保持 refund_status=NONE，下一轮重试；账本按 bizNo 幂等，不会重复解冻
+                // 保持 refund_status=NONE，下一轮重试；账本按 bizNo 幂等，不会重复解冻/冲正
                 log.error("[withdraw-refund] 解冻补偿失败，保留待重试 withdrawNo={} status={}: {}",
                         record.getWithdrawNo(), record.getStatus(), e.getMessage(), e);
             }

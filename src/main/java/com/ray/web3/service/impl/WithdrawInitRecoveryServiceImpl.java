@@ -5,6 +5,7 @@ import com.ray.web3.consts.WithdrawConsts;
 import com.ray.web3.mapper.WithdrawRecordMapper;
 import com.ray.web3.model.entity.WithdrawRecord;
 import com.ray.web3.service.WithdrawInitRecoveryService;
+import com.ray.web3.util.GasCostUtils;
 import com.ray.web3.withdraw.InitRecoveryPolicy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -17,6 +18,7 @@ import org.web3j.protocol.core.methods.response.EthBlock;
 import org.web3j.protocol.core.methods.response.Transaction;
 import org.web3j.protocol.core.methods.response.TransactionReceipt;
 
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.List;
 
@@ -89,6 +91,7 @@ public class WithdrawInitRecoveryServiceImpl implements WithdrawInitRecoveryServ
                 int updated = withdrawRecordMapper.markInitSuccess(
                         record.getWithdrawNo(), facts.foundHash);
                 if (updated > 0) {
+                    recordGasCost(record, facts.gasCost);
                     log.info("[withdraw-init] 链上成功，INIT → SUCCESS withdrawNo={} tx={}",
                             record.getWithdrawNo(), facts.foundHash);
                     return true;
@@ -99,6 +102,7 @@ public class WithdrawInitRecoveryServiceImpl implements WithdrawInitRecoveryServ
                         record.getWithdrawNo(), facts.foundHash,
                         truncate(decision.reason()));
                 if (updated > 0) {
+                    recordGasCost(record, facts.gasCost);
                     log.warn("[withdraw-init] 确定失败，INIT → FAILED withdrawNo={} tx={} reason={}",
                             record.getWithdrawNo(), facts.foundHash, decision.reason());
                     return true;
@@ -122,6 +126,7 @@ public class WithdrawInitRecoveryServiceImpl implements WithdrawInitRecoveryServ
         String foundHash = null;
         boolean onChain = false;
         boolean success = false;
+        BigDecimal gasCost = null;
 
         if (hasText(recordHash)) {
             TransactionReceipt receipt = receipt(recordHash);
@@ -129,6 +134,7 @@ public class WithdrawInitRecoveryServiceImpl implements WithdrawInitRecoveryServ
                 onChain = true;
                 success = isSuccess(receipt);
                 foundHash = recordHash;
+                gasCost = GasCostUtils.gasCostEth(receipt, record.getGasPrice());
             }
         }
 
@@ -139,12 +145,27 @@ public class WithdrawInitRecoveryServiceImpl implements WithdrawInitRecoveryServ
                 if (receipt != null) {
                     onChain = true;
                     success = isSuccess(receipt);
+                    gasCost = GasCostUtils.gasCostEth(receipt, record.getGasPrice());
                 }
             }
         }
 
         long pendingNonce = pendingNonce(record.getFromAddress());
-        return new ChainFacts(onChain, success, foundHash, pendingNonce);
+        return new ChainFacts(onChain, success, foundHash, pendingNonce, gasCost);
+    }
+
+    /** 拿到收据就回填链上真实 gas 成本；被同 nonce 顶替等无收据场景保持 0 */
+    private void recordGasCost(WithdrawRecord record, BigDecimal gasCost) {
+        if (gasCost == null) {
+            return;
+        }
+        try {
+            withdrawRecordMapper.updateGasCost(record.getWithdrawNo(), gasCost);
+        } catch (RuntimeException e) {
+            // 状态已推进，gas_cost 只是成本统计，回填失败不阻断接管
+            log.warn("[withdraw-init] gas_cost 回填失败 withdrawNo={} gasCost={} : {}",
+                    record.getWithdrawNo(), gasCost.toPlainString(), e.getMessage());
+        }
     }
 
     private TransactionReceipt receipt(String txHash) throws Exception {
@@ -200,6 +221,7 @@ public class WithdrawInitRecoveryServiceImpl implements WithdrawInitRecoveryServ
         return value != null && !value.isBlank();
     }
 
-    private record ChainFacts(boolean onChain, boolean success, String foundHash, long pendingNonce) {
+    private record ChainFacts(boolean onChain, boolean success, String foundHash, long pendingNonce,
+                              BigDecimal gasCost) {
     }
 }

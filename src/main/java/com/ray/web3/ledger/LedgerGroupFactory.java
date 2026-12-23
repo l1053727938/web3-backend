@@ -27,6 +27,7 @@ import java.util.List;
  *   <li>成交清算：Taker frozen ↓ / Maker available ↑；手续费单独一组 FEE</li>
  *   <li>提币失败/撤销解冻：用户 frozen ↓ / 用户 available ↑（②的逆向）</li>
  *   <li>提币成功结算：用户 frozen ↓ / 平台代收负债 ↑（钱离开平台）</li>
+ *   <li>提币手续费：用户 available ↓ / 平台手续费账户 ↑（链下权益转移，不发生链上交易）</li>
  * </ol>
  * 冲正：把原组每条 posting 的方向对调，reverse_of 指向原 entry。
  */
@@ -101,6 +102,27 @@ public final class LedgerGroupFactory {
                                        String currency) {
         return new LedgerGroup(LedgerConsts.BizType.FEE, tradeNo, List.of(
                 new Posting(payerAccountId, Direction.DEBIT, fee, currency, BalanceType.AVAILABLE),
+                new Posting(platformFeeAccountId, Direction.CREDIT, fee, currency, BalanceType.AVAILABLE)));
+    }
+
+    /**
+     * 提币手续费（第 7 周 Day 1-2）：{@code USER.available ↓ fee / PLATFORM_FEE.available ↑ fee}。
+     * <p>
+     * 手续费是平台内部权益转移，<b>不发生链上交易</b>：用户申请提 100 USDT、手续费 1 USDT 时，
+     * 链上只转 99 USDT（{@code withdraw_record.raw_value}），另外 1 USDT 由本分录从用户可用余额
+     * 转入平台手续费账户。与提币本金分录（{@code FREEZE}/{@code WITHDRAW}）分开写、共用同一个
+     * withdrawNo，但 bizType 为 {@code FEE}，所以不会撞 {@code uk_biz}，也能独立统计平台手续费收入。
+     * <p>
+     * 链上 gas 成本（{@code gas_cost}）不在这里：gas 是平台用 ETH 支付的真实链上支出，随拥堵浮动，
+     * 与向用户收取的代币手续费是两笔完全不同的账。
+     */
+    public static LedgerGroup withdrawFee(String withdrawNo,
+                                          long userAccountId,
+                                          long platformFeeAccountId,
+                                          BigDecimal fee,
+                                          String currency) {
+        return new LedgerGroup(LedgerConsts.BizType.FEE, withdrawNo, List.of(
+                new Posting(userAccountId, Direction.DEBIT, fee, currency, BalanceType.AVAILABLE),
                 new Posting(platformFeeAccountId, Direction.CREDIT, fee, currency, BalanceType.AVAILABLE)));
     }
 

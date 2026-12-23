@@ -293,6 +293,8 @@ web3:
     gas-limit-bps: ${WEB3_WITHDRAW_GAS_LIMIT_BPS:1200}
     # gasLimit 封顶：防估算异常放大烧穿热钱包 ETH（普通 ERC-20 转账实测约 5 万）
     max-gas-limit: ${WEB3_WITHDRAW_MAX_GAS_LIMIT:500000}
+    # 平台手续费收入账户 ID（account_type=PLATFORM）：仅 feeRaw>0 时使用，本地默认 900102，生产必须覆盖
+    platform-fee-account-id: ${WEB3_WITHDRAW_PLATFORM_FEE_ACCOUNT_ID:900102}
     # ===== Day 3-4：广播后状态追踪（轮询 eth_getTransactionReceipt 推进 BROADCAST→SUCCESS/FAILED）=====
     # 追踪开关：关闭时只广播不自动推进终态（仍可手动 GET /api/chain/withdraw/{withdrawNo} 观测）
     track-enabled: ${WEB3_WITHDRAW_TRACK_ENABLED:true}

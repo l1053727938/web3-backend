@@ -2,6 +2,7 @@ package com.ray.web3.service;
 
 import com.ray.web3.model.entity.WithdrawRecord;
 
+import java.math.BigDecimal;
 import java.math.BigInteger;
 
 /**
@@ -32,12 +33,23 @@ public interface Erc20WithdrawService {
     WithdrawRecord submitWithdraw(String tokenContract, String recipient, BigInteger rawValue);
 
     /**
-     * 准备阶段：Gas 估算 + Nonce 分配 + 落库 INIT，不签名不广播。
+     * 准备阶段：Gas 估算 + Nonce 分配 + 落库 INIT，不签名不广播（无手续费，兼容旧调用方）。
      * <p>
      * 返回记录里的 {@code withdrawNo} 供上层做账本冻结；失败时不会留下可广播的记录
      * （insert 失败会回拨 Nonce 后抛出）。
      */
     WithdrawRecord prepareWithdraw(String tokenContract, String recipient, BigInteger rawValue);
+
+    /**
+     * 准备阶段（第 7 周 Day 1-2）：{@code rawValue} 为链上实际转出的净额，{@code fee} 为用户手续费
+     * （代币展示精度，仅落库 {@code withdraw_record.fee} 供展示/对账；链下手续费分录由
+     * {@code LedgerService.chargeWithdrawFee} 单独记）。
+     *
+     * @param rawValue 链上实际转出净额（申请总额 - fee，代币最小单位）
+     * @param fee      手续费（代币展示精度；null 视为 0，不能为负）
+     */
+    WithdrawRecord prepareWithdraw(String tokenContract, String recipient,
+                                   BigInteger rawValue, BigDecimal fee);
 
     /**
      * 广播阶段：按已落库记录的字段重建 calldata、本地签名并广播。

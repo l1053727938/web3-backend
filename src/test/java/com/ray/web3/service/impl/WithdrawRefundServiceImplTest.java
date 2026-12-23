@@ -48,12 +48,31 @@ class WithdrawRefundServiceImplTest {
                 withdraw("WD1"), withdraw("WD2")));
         when(ledgerService.refundWithdrawFreeze("WD1")).thenReturn(entry("LE1"));
         when(ledgerService.refundWithdrawFreeze("WD2")).thenReturn(null);
+        when(ledgerService.refundWithdrawFee("WD1")).thenReturn(entry("LE1-REV"));
+        when(ledgerService.refundWithdrawFee("WD2")).thenReturn(null);
 
         int refunded = service.refundTerminalWithdrawals();
 
         assertThat(refunded).isEqualTo(2);
+        verify(ledgerService).refundWithdrawFee("WD1");
+        verify(ledgerService).refundWithdrawFee("WD2");
         verify(withdrawRecordMapper).markRefunded("WD1");
         verify(withdrawRecordMapper).markRefunded("WD2");
+    }
+
+    /** 第 7 周 Day 1-2：解冻成功但手续费冲正失败时不能置 REFUNDED，否则手续费永远退不回 */
+    @Test
+    void 手续费冲正失败应保留待重试不标记REFUNDED() {
+        when(withdrawRecordMapper.selectUnrefundedTerminal(100))
+                .thenReturn(List.of(withdraw("WD5")));
+        when(ledgerService.refundWithdrawFreeze("WD5")).thenReturn(entry("LE5"));
+        when(ledgerService.refundWithdrawFee("WD5"))
+                .thenThrow(new IllegalStateException("fee reverse failed"));
+
+        int refunded = service.refundTerminalWithdrawals();
+
+        assertThat(refunded).isZero();
+        verify(withdrawRecordMapper, never()).markRefunded("WD5");
     }
 
     @Test

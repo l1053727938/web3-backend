@@ -224,7 +224,9 @@ CREATE TABLE IF NOT EXISTS withdraw_record
     contract_address VARCHAR(64) NOT NULL COMMENT '代币合约地址（小写）',
     from_address    VARCHAR(64)  NOT NULL COMMENT '发起方热钱包地址',
     to_address      VARCHAR(64)  NOT NULL COMMENT '提币目标地址',
-    raw_value       VARCHAR(78)  NOT NULL COMMENT '提币金额（最小单位整数字符串，容纳 uint256 全量）',
+    raw_value       VARCHAR(78)  NOT NULL COMMENT '链上实际转出净额（申请总额 - fee，最小单位整数字符串，容纳 uint256 全量）',
+    fee             DECIMAL(38,18) NOT NULL DEFAULT 0 COMMENT '用户提币手续费（代币展示精度，平台收入；链下账本 FEE 分录，老数据默认 0）',
+    gas_cost        DECIMAL(38,18) NOT NULL DEFAULT 0 COMMENT '链上真实 gas 消耗（ETH 展示精度，平台支出；终态确认后按 gasUsed×effectiveGasPrice 回填，老数据默认 0）',
     nonce           BIGINT       NOT NULL COMMENT '本笔交易占用的 Nonce（卡住替换/结果不确定判定的锚点）',
     gas_limit       BIGINT       NOT NULL COMMENT '估算并加安全垫后的 gas 上限',
     gas_price       BIGINT       NOT NULL COMMENT '广播时使用的 gas 单价（wei），加速后为最新一笔的提价值',
@@ -253,6 +255,8 @@ CREATE TABLE IF NOT EXISTS withdraw_record
 --   ALTER TABLE withdraw_record ADD COLUMN settle_status VARCHAR(16) NOT NULL DEFAULT 'NONE'
 --       COMMENT '成功结算状态：NONE=未结算/无需，SETTLED=已扣减用户冻结并恢复平台负债' AFTER refund_status;
 --   ALTER TABLE withdraw_record ADD KEY idx_settle (status, settle_status);
+--   第 7 周 Day 1-2 新增 fee / gas_cost（三件事分离），旧库执行 sql/migration/20261223_withdraw_fee_gas_cost.sql；
+--   其中 raw_value 语义明确为链上净额（申请总额 - fee）。
 
 -- V1__account.sql
 -- 账户余额表：一个用户 × 一个账户类型 × 一个币种 = 一行

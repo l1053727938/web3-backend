@@ -14,7 +14,8 @@ import jakarta.validation.constraints.Size;
  * @param userId        用户 ID（账本 account.user_id）
  * @param tokenContract 代币合约地址（0x 前缀，大小写不限）
  * @param recipient     提币目标地址
- * @param rawValue      提币金额（代币最小单位，十进制正整数字符串）
+ * @param rawValue      申请总额（代币最小单位，十进制正整数字符串；扣除 feeRaw 后的净额上链）
+ * @param feeRaw        手续费（代币最小单位，十进制正整数字符串，可省略/默认 0；必须小于 rawValue）
  * @param currency      币种符号（与合约配置一致，如 USDT）
  */
 public record WithdrawApplyRequest(
@@ -22,5 +23,6 @@ public record WithdrawApplyRequest(
         @NotBlank String tokenContract,
         @NotBlank String recipient,
         @NotBlank String rawValue,
+        String feeRaw,
         @NotBlank @Size(max = 16) String currency) {
 }

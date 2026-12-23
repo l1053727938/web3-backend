@@ -39,6 +39,12 @@ public class WithdrawProperties {
     /** gasLimit 封顶：估算异常放大时防单笔交易烧穿热钱包 ETH（普通 ERC-20 转账实测约 5 万 gas） */
     private BigInteger maxGasLimit = new BigInteger("500000");
 
+    /**
+     * 平台手续费收入账户 ID（account_type=PLATFORM，币种须与提币币种一致）。
+     * 仅当申请带手续费（feeRaw > 0）时使用；本地测试数据默认 900102，生产必须通过环境变量覆盖。
+     */
+    private long platformFeeAccountId = 0L;
+
     // ===== Day 3-4：广播后状态追踪（BROADCAST → SUCCESS/FAILED 轮询收据）=====
 
     /** 追踪扫描开关：关闭时只广播不自动推进终态（仍可手动调 queryWithdraw 观测），默认随提币能力开启 */

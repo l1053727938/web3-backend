@@ -57,19 +57,22 @@ public class WithdrawController {
         return ApiResponse.ok(record);
     }
 
-    @Operation(summary = "用户提币申请（落 INIT + 冻结 + 广播）",
-            description = "顺序：解析用户账户 → 落 INIT → 冻结用户可用余额 → 签名广播。"
-                    + "冻结失败会标记 FAILED 且不广播；广播结果不确定时保持 INIT，由 INIT 接管/退款扫描器收敛。"
-                    + "userId 为账本 account.user_id；currency 必须与合约配置一致。需 scope withdraw:submit")
+    @Operation(summary = "用户提币申请（落 INIT + 冻结净额 + 扣手续费 + 广播）",
+            description = "顺序：解析用户账户 → 落 INIT（链上净额 = rawValue - feeRaw，记录 fee）→ 冻结净额 → "
+                    + "扣手续费（FEE 分录：用户 available↓ / 平台手续费账户↑，与本金分录不同 biz_type）→ 签名广播。"
+                    + "冻结/扣手续费失败会标记 FAILED 且不广播；广播结果不确定时保持 INIT，由 INIT 接管/退款扫描器收敛。"
+                    + "userId 为账本 account.user_id；currency 必须与合约配置一致；feeRaw 可省略（默认 0），"
+                    + "须小于 rawValue。需 scope withdraw:submit")
     @PostMapping("/erc20/apply")
     public ApiResponse<WithdrawRecord> applyErc20(@Valid @RequestBody WithdrawApplyRequest request) {
         BigInteger rawValue = parseRawValue(request.rawValue());
+        BigInteger feeRaw = parseOptionalFee(request.feeRaw());
         WithdrawApplyService service = withdrawApplyService.getIfAvailable();
         if (service == null) {
             throw new IllegalStateException("提币编排服务未启用（web3.withdraw.enabled=false）");
         }
         return ApiResponse.ok(service.apply(request.userId(), request.tokenContract(),
-                request.recipient(), rawValue, request.currency()));
+                request.recipient(), rawValue, feeRaw, request.currency()));
     }
 
     @Operation(summary = "查询提币记录",
@@ -119,6 +122,18 @@ public class WithdrawController {
             return new BigInteger(rawValue.trim());
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("提币金额必须为十进制整数: " + rawValue);
+        }
+    }
+
+    /** 可选手续费字符串 → BigInteger：省略/空白视为 0，非法归为参数错误 400 */
+    private BigInteger parseOptionalFee(String feeRaw) {
+        if (feeRaw == null || feeRaw.isBlank()) {
+            return BigInteger.ZERO;
+        }
+        try {
+            return new BigInteger(feeRaw.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("手续费必须为十进制整数: " + feeRaw);
         }
     }
 

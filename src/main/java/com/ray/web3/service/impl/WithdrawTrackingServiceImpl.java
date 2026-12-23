@@ -7,6 +7,7 @@ import com.ray.web3.model.entity.WithdrawRecord;
 import com.ray.web3.service.NonceManagerService;
 import com.ray.web3.service.WithdrawTrackingService;
 import com.ray.web3.util.ChainQueryUtils;
+import com.ray.web3.util.GasCostUtils;
 import com.ray.web3.util.TransactionSigner;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -20,6 +21,7 @@ import org.web3j.protocol.core.methods.response.EthTransaction;
 import org.web3j.protocol.core.methods.response.Transaction;
 import org.web3j.protocol.core.methods.response.TransactionReceipt;
 
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -159,6 +161,7 @@ public class WithdrawTrackingServiceImpl implements WithdrawTrackingService {
             String reason = resolveRevertReason(record, receipt);
             int updated = withdrawRecordMapper.markReverted(record.getWithdrawNo(), truncate(reason));
             if (updated > 0) {
+                recordGasCost(record, receipt);
                 log.warn("[withdraw-track] 交易上链 Revert 且确认达标 → FAILED withdrawNo={} tx={} reason={}",
                         record.getWithdrawNo(), txHash, reason);
             }
@@ -167,10 +170,38 @@ public class WithdrawTrackingServiceImpl implements WithdrawTrackingService {
 
         int updated = withdrawRecordMapper.markSuccess(record.getWithdrawNo());
         if (updated > 0) {
+            recordGasCost(record, receipt);
             log.info("[withdraw-track] 交易确认达标 → SUCCESS withdrawNo={} tx={} nonce={}",
                     record.getWithdrawNo(), txHash, record.getNonce());
         }
         return updated > 0;
+    }
+
+    /**
+     * 回填链上真实 gas 成本（第 7 周 Day 1-2）：{@code gasUsed × effectiveGasPrice} → ETH 展示额。
+     * <p>
+     * 手续费 {@code fee} 是平台向用户收的收入（申请时已记账），gas_cost 是平台真实支出；
+     * 两者分列才能算清单笔毛利。收据缺 gasUsed 或价格不可得时保持 0，不猜测。
+     */
+    private void recordGasCost(WithdrawRecord record, TransactionReceipt receipt) {
+        BigDecimal gasCost = GasCostUtils.gasCostEth(receipt, record.getGasPrice());
+        if (gasCost == null) {
+            return;
+        }
+        try {
+            int updated = withdrawRecordMapper.updateGasCost(record.getWithdrawNo(), gasCost);
+            if (updated == 0) {
+                log.warn("[withdraw-track] gas_cost 回填 0 行（状态已变化）withdrawNo={} gasCost={}",
+                        record.getWithdrawNo(), gasCost.toPlainString());
+            } else {
+                log.info("[withdraw-track] gas_cost 回填 withdrawNo={} gasCost={} ETH",
+                        record.getWithdrawNo(), gasCost.toPlainString());
+            }
+        } catch (RuntimeException e) {
+            // 状态已落终态，gas_cost 只是成本统计：回填失败不回滚资金状态，留给日志/对账补录
+            log.warn("[withdraw-track] gas_cost 回填失败 withdrawNo={} gasCost={} : {}",
+                    record.getWithdrawNo(), gasCost.toPlainString(), e.getMessage());
+        }
     }
 
     /**

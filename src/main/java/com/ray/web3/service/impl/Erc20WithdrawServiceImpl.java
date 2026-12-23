@@ -10,6 +10,7 @@ import com.ray.web3.service.Erc20WithdrawService;
 import com.ray.web3.service.GasEstimateService;
 import com.ray.web3.service.NonceManagerService;
 import com.ray.web3.util.GasRepriceUtils;
+import com.ray.web3.util.MoneyUtils;
 import com.ray.web3.util.TransactionSendLimiter;
 import com.ray.web3.util.TransactionSigner;
 import lombok.RequiredArgsConstructor;
@@ -21,6 +22,7 @@ import org.web3j.crypto.Hash;
 import org.web3j.protocol.Web3j;
 import org.web3j.protocol.core.methods.response.EthSendTransaction;
 
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
@@ -76,6 +78,12 @@ public class Erc20WithdrawServiceImpl implements Erc20WithdrawService {
 
     @Override
     public WithdrawRecord prepareWithdraw(String tokenContract, String recipient, BigInteger rawValue) {
+        return prepareWithdraw(tokenContract, recipient, rawValue, BigDecimal.ZERO);
+    }
+
+    @Override
+    public WithdrawRecord prepareWithdraw(String tokenContract, String recipient,
+                                          BigInteger rawValue, BigDecimal fee) {
         long chainId = requireChainId();
         Credentials creds = resolveCredentials();
         String from = TransactionSigner.addressOf(creds);
@@ -84,8 +92,12 @@ public class Erc20WithdrawServiceImpl implements Erc20WithdrawService {
         if (rawValue == null || rawValue.signum() <= 0) {
             throw new IllegalArgumentException("提币金额必须为正整数（最小单位）");
         }
+        BigDecimal normalizedFee = fee == null ? BigDecimal.ZERO : MoneyUtils.normalize(fee);
+        if (normalizedFee.signum() < 0) {
+            throw new IllegalArgumentException("提币手续费不能为负数: " + fee);
+        }
 
-        // ① 构造 calldata：transfer(to, value)，value 恒为 0、金额在 data 里
+        // ① 构造 calldata：transfer(to, value)，value 恒为 0、金额在 data 里（rawValue 已是扣费后的链上净额）
         String data = TransactionSigner.encodeErc20Transfer(contract, to, rawValue);
 
         // ② Gas 价格与用量估算：余额不足/合约将 Revert 在这里就被节点拦下（此时未占 Nonce，失败零副作用）
@@ -97,9 +109,9 @@ public class Erc20WithdrawServiceImpl implements Erc20WithdrawService {
         // ③ Nonce 分配：行锁串行化，并发提币各拿唯一值
         BigInteger nonce = nonceManagerService.allocateNext(chainId, from);
 
-        // ④ 先落库 INIT：nonce/gas 一并持久化；此后任何环节崩溃，都能凭 (from, nonce) 在链上找回这笔交易
+        // ④ 先落库 INIT：nonce/gas/fee 一并持久化；此后任何环节崩溃，都能凭 (from, nonce) 在链上找回这笔交易
         return insertInitRecord(withdrawNo, chainId, from, contract, to,
-                rawValue, nonce, gasLimit, gasPrice);
+                rawValue, normalizedFee, nonce, gasLimit, gasPrice);
     }
 
     @Override
@@ -387,7 +399,7 @@ public class Erc20WithdrawServiceImpl implements Erc20WithdrawService {
      * 落库 INIT 记录；DB 写失败时交易必然还未广播（写库在广播之前），回拨游标防 Nonce 空洞后原样抛错
      */
     private WithdrawRecord insertInitRecord(String withdrawNo, long chainId, String from, String contract,
-                                            String to, BigInteger rawValue, BigInteger nonce,
+                                            String to, BigInteger rawValue, BigDecimal fee, BigInteger nonce,
                                             BigInteger gasLimit, BigInteger gasPrice) {
         WithdrawRecord record = new WithdrawRecord();
         record.setWithdrawNo(withdrawNo);
@@ -396,6 +408,7 @@ public class Erc20WithdrawServiceImpl implements Erc20WithdrawService {
         record.setFromAddress(from);
         record.setToAddress(to);
         record.setRawValue(rawValue.toString());
+        record.setFee(fee);
         record.setNonce(nonce);
         record.setGasLimit(gasLimit);
         record.setGasPrice(gasPrice);

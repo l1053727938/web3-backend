@@ -99,6 +99,11 @@ public class LedgerServiceImpl implements LedgerService {
         if (original == null) {
             throw new LedgerPostingException("原分录不存在，无法冲正: bizType=" + bizType + ", bizNo=" + bizNo);
         }
+        return reverseEntry(original);
+    }
+
+    /** 冲正内核：reverse() 与 refundWithdrawFee() 共用，调用方负责查到原分录 */
+    private LedgerEntry reverseEntry(LedgerEntry original) {
         if (LedgerConsts.BizType.REVERSE.equals(original.getBizType())) {
             throw new LedgerPostingException("不允许对冲正分录再次冲正: entryNo=" + original.getEntryNo());
         }
@@ -187,6 +192,38 @@ public class LedgerServiceImpl implements LedgerService {
                 withdrawNo, frozenLeg.getAccountId(), platformLiabilityAccountId,
                 frozenLeg.getAmount().toPlainString(), frozenLeg.getCurrency());
         return postInternal(group, false);
+    }
+
+    @Override
+    @Transactional(transactionManager = "ledgerTransactionManager", rollbackFor = Exception.class)
+    public LedgerEntry chargeWithdrawFee(String withdrawNo,
+                                         long userAccountId,
+                                         long platformFeeAccountId,
+                                         BigDecimal fee,
+                                         String currency) {
+        if (fee == null || fee.signum() <= 0) {
+            throw new IllegalArgumentException("提币手续费必须为正数: withdrawNo=" + withdrawNo
+                    + ", fee=" + fee);
+        }
+        LedgerGroup group = LedgerGroupFactory.withdrawFee(
+                withdrawNo, userAccountId, platformFeeAccountId, fee, currency);
+        log.info("[ledger] 提币手续费扣减 withdrawNo={} accountId={} platformFeeAccountId={} fee={} {}",
+                withdrawNo, userAccountId, platformFeeAccountId, fee.toPlainString(), currency);
+        return postInternal(group, false);
+    }
+
+    @Override
+    @Transactional(transactionManager = "ledgerTransactionManager", rollbackFor = Exception.class)
+    public LedgerEntry refundWithdrawFee(String withdrawNo) {
+        LedgerEntry feeEntry = ledgerEntryMapper.selectByBiz(LedgerConsts.BizType.FEE, withdrawNo);
+        if (feeEntry == null) {
+            // 老提币（加 fee 列之前）或零手续费提币没有手续费分录，无需冲正
+            log.info("[ledger] 提币无手续费分录，无需冲正 withdrawNo={}", withdrawNo);
+            return null;
+        }
+        log.info("[ledger] 提币失败冲正手续费 withdrawNo={} feeEntryNo={}",
+                withdrawNo, feeEntry.getEntryNo());
+        return reverseEntry(feeEntry);
     }
 
     /** 冻结分录里必须有一条 {@code FROZEN + CREDIT} 腿，账户/金额/币种以它为准 */

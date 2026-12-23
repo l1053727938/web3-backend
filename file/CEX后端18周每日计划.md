@@ -21,7 +21,7 @@
 | W4 | U2-b 重试 + 对账起头 | 🟡 95% | 已有 RetryPolicy + Outbox DLQ、FAILED/REPLACED 自动解冻、lag 指标、三方关联 SQL/差异查询、RPC 主备容灾、提币冻结→SUCCESS 结算（第5周补）；杀消费者演练已执行（5 笔全入账、重复 0），演练发现并修复懒开户快照/消费端丢消息两处缺陷；缺消费端 DLQ、投递器事务外发送、完整 ReconcileJob（第5周） |
 | W5 | U3 对账与差错处置 | 🟡 15% | 已有 decimals 快照与单号体系；`INIT` 三态规则已设计、代码未写 |
 | W6 | U3.5-a 水位 + 归集 | ✅ 100% | 水位/EIP-1559、补充 Job + 独立 nonce、归集 `sweep_batch/item` + 独立 `sweep_nonce`、10 QPS 限流；本地 Anvil 补充与 10 地址归集实测完成；Day 7 自测完成 |
-| W7 | U3.5-b 手续费 + M1 | ⬜ 5% | `GasRepriceUtils` 三段结构可复用；`fee`/分录/type-2 全缺 |
+| W7 | U3.5-b 手续费 + M1 | 🟡 30% | `fee`/`gas_cost` 列与迁移、手续费 `FEE` 分录、三件事分离编排、失败退净额+冲正手续费、`gas_cost` 回填均已完成；缺 type-2 重载（Day 3-4）与 M1 大图/口述（Day 5-7） |
 | W8 | U4-a 委托语义 + 状态机 | ⬜ 0% | 无订单域；提币状态机可作设计参照 |
 | W9 | U4-b 竞态 + 幂等 + 订单簿 | ⬜ 5% | 条件更新习惯已有；差额退回/幂等/订单簿全缺 |
 | W10 | U5-b + U6-a 撮合/清算 | ⬜ 0% | 订单簿、`MatchResult`、`clearMatchResult` 全缺 |
@@ -420,20 +420,22 @@
 
 ---
 
-## 【第 7 周：资产网关纵深（二）手续费与 M1 收口】  ⬜
+## 【第 7 周：资产网关纵深（二）手续费与 M1 收口】  🟡
 
 核心目标：`withdraw_record` 有 `fee` 列且手续费分录平；type-2 交易价格策略单测全绿；M1 三个域能串成一条资金流讲 10 分钟。
 
-> **状态：⬜ 未开始 · 约 5%**
+> **状态：🟡 部分完成 · 约 30%（2026-12-23）**
 > **可复用**：`GasRepriceUtils` 的 bump / candidate / cap 三段纯函数（可原样平移到 type-2）、`withdraw_record` 的单向状态机
-> **缺**：`fee` / `gas_cost` 列、手续费分录、type-2 重载、M1 大图
+> **已有**：`withdraw_record.fee` / `gas_cost` 列与可回滚迁移、手续费 `FEE` 分录（与本金分录分开）、申请时净额冻结+扣费+失败补偿、FAILED/REPLACED 退净额并冲正手续费、收据回填 `gas_cost`（见 [Day1-2](第七阶段/Day1-2三件事分离与手续费分录.md)）
+> **缺**：type-2 重载与提价策略、M1 大图、M1 口述 20 题
 
-- **Day 1-2（3h）：三件事分离 + 手续费分录**
+- ✅ **Day 1-2（3h）：三件事分离 + 手续费分录**
   - 三个数字必须分开：用户提 100 USDT、手续费 1 USDT、链上实际转 99 USDT。
   - `withdraw_record` 加两列：`fee`（平台收的，收入）、`gas_cost`（链上真实消耗，支出），迁移脚本老数据默认 0。
   - 分录：`USER.available↓ 1 / PLATFORM_FEE↑ 1`，与提币本金那组分录分开写（不同 `biz_type`）。
   - 为什么必须分：手续费是平台内部权益转移，**不发生链上交易**；gas 是真实支出且随拥堵浮动。混在一起，毛利永远算不清。
   - 输出：迁移 SQL（可回滚）+ 手续费分录 + 单测。
+  - 📄 已交付：[file/第七阶段/Day1-2三件事分离与手续费分录.md](第七阶段/Day1-2三件事分离与手续费分录.md)（`20261223_withdraw_fee_gas_cost.sql`、`LedgerGroupFactory.withdrawFee` / `LedgerService.chargeWithdrawFee/refundWithdrawFee`、`GasCostUtils`；新增 17 个用例，全量 255 tests / 0 failures / 1 skipped）
 
 - **Day 3-4（3h）：EIP-1559 交易改造**
   - `TransactionSigner.buildErc20Transfer` 加重载（`maxPriorityFeePerGas` / `maxFeePerGas`），旧签名方法保留 → 调用方零改动，这是验收条件。
